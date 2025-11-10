@@ -1,0 +1,60 @@
+{
+  "python.defaultInterpreterPath": "C:\\Users\\ajayyy\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+  "python.analysis.extraPaths": [
+    "C:\\Users\\ajayyy\\AppData\\Local\\Programs\\Python\\Python311\\Lib\\site-packages"
+  ],
+  "python.analysis.autoImportCompletions": true,
+  "python.analysis.typeCheckingMode": "off",
+  "python.analysis.autoSearchPaths": true,
+  "python.analysis.diagnosticMode": "workspace",
+  "python.analysis.stubPath": "C:\\Users\\ajayyy\\AppData\\Local\\Programs\\Python\\Python311\\Lib\\site-packages",
+  "python.analysis.packageIndexDepths": [
+    {
+      "name": "ultralytics",
+      "depth": 10
+    },
+    {
+      "name": "firebase_admin", 
+      "depth": 10
+    },
+    {
+      "name": "win32api",
+      "depth": 10
+    },
+    {
+      "name": "serial",
+      "depth": 10
+    }
+  ],
+  "python.analysis.diagnosticSeverityOverrides": {
+    "reportMissingImports": "none",
+    "reportMissingModuleSource": "none",
+    "reportGeneralTypeIssues": "none",
+    "reportOptionalMemberAccess": "none",
+    "reportOptionalSubscript": "none",
+    "reportPrivateImportUsage": "none",
+    "reportUnknownArgumentType": "none",
+    "reportUnknownMemberType": "none",
+    "reportUnknownVariableType": "none",
+    "reportUnnecessaryIsInstance": "none",
+    "reportUnnecessaryComparison": "none",
+    "reportUnnecessaryContains": "none",
+    "reportAssertAlwaysTrue": "none",
+    "reportSelfClsParameterName": "none",
+    "reportImplicitStringConcatenation": "none",
+    "reportInvalidStringEscapeSequence": "none",
+    "reportUnknownLambdaType": "none",
+    "reportUnknownParameterType": "none",
+    "reportUnusedCallResult": "none",
+    "reportUnusedCoroutine": "none",
+    "reportUnusedExpression": "none",
+    "reportUnusedImport": "none",
+    "reportUnusedVariable": "none",
+    "reportDuplicateImport": "none",
+    "reportWildcardImportFromLibrary": "none",
+    "reportAbstractUsage": "none",
+    "reportUnsupportedDunderAll": "none",
+    "reportUnusedClass": "none",
+    "reportUnusedFunction": "none"
+  }
+}

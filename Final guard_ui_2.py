@@ -976,6 +976,10 @@ class GuardMainControl:
         # Maps RFID to timestamp when entry was saved
         self.recent_entry_cache = {}  # {rfid: timestamp}
         
+        # Track students who entered with complete uniform - next tap should be EXIT
+        # Maps RFID to True if student entered with complete uniform (prevents detection on next tap)
+        self.complete_uniform_entry_flags = {}  # {rfid: True}
+        
         # Initialize Arduino connection after UI is ready
         self.root.after(300, self.init_arduino_connection)
         
@@ -3813,12 +3817,42 @@ class GuardMainControl:
 
             # Check if this entry should bypass duplicate suppression (e.g., complete uniform entry)
             force_show = person_data.get('force_show', False)
+            skip_duplicate_check = person_data.get('skip_duplicate_check', False)
+            
+            # CRITICAL: Even with force_show, check if entry already exists in listbox to prevent duplicates
+            # This prevents multiple entries from being added when called multiple times
+            entry_already_exists = False
+            if hasattr(self, 'recent_entries_listbox') and self.recent_entries_listbox:
+                try:
+                    if self.recent_entries_listbox.winfo_exists():
+                        # Check if an entry with the same name and action already exists in the listbox
+                        # Only check the first few entries (most recent) to avoid false positives
+                        listbox_items = self.recent_entries_listbox.get(0, min(5, self.recent_entries_listbox.size()))
+                        # Format expected entry text (without full timestamp match, just name and action)
+                        expected_pattern = f"{name} ({person_type.upper()}) - {action}"
+                        for item in listbox_items:
+                            if expected_pattern in str(item):
+                                # Found a matching entry in recent entries - this is likely a duplicate
+                                entry_already_exists = True
+                                print(f"⚠️ Entry already exists in recent activity log: {expected_pattern}")
+                                break
+                except Exception as e:
+                    print(f"⚠️ Warning: Could not check listbox for duplicates: {e}")
+            
+            # If entry already exists and we're not forcing a new one, skip
+            if entry_already_exists and not force_show:
+                print(f"⚠️ Skipping entry: duplicate entry already exists in activity log")
+                return
             
             # For Event Mode or forced entries, always show entries (skip duplicate checks)
+            # But still check listbox to prevent exact duplicates from same event
             if is_event_mode or force_show:
-                if force_show:
-                    print(f"✅ Force show entry - skipping duplicate suppression (complete uniform entry)")
-                else:
+                if force_show and not entry_already_exists:
+                    print(f"✅ Force show entry - adding to activity log (complete uniform entry)")
+                elif force_show and entry_already_exists:
+                    print(f"⚠️ Force show but entry already exists in recent log - skipping to prevent duplicate")
+                    return
+                elif is_event_mode:
                     print(f"✅ Event Mode entry - skipping duplicate suppression")
             else:
                 # If duplicate of most recent global entry, skip inserting (only for normal mode)
@@ -4023,17 +4057,25 @@ class GuardMainControl:
             self.display_person_info(person_data)
             # DO NOT add to recent entries here - only log after complete uniform
             # Entry logging should only happen in record_complete_uniform_entry()
-            # CRITICAL: Don't schedule clear timer if entry was just saved (timer already scheduled in clear_main_screen_after_gate_action)
+            # CRITICAL: Don't schedule clear timer if entry was just saved OR if status is COMPLETE UNIFORM
             # Check if entry was recently saved by checking if detection_active is False and uniform_detection_complete is True
             entry_was_saved = (
                 hasattr(self, 'detection_active') and not self.detection_active and
                 hasattr(self, 'uniform_detection_complete') and self.uniform_detection_complete
             )
-            if not entry_was_saved:
-                # Schedule clearing main screen after 10 seconds (only if entry was NOT just saved)
+            # Also check if status is COMPLETE UNIFORM - timer will be scheduled in record_complete_uniform_entry
+            is_complete_uniform = (
+                person_data.get('status', '').upper() == 'COMPLETE UNIFORM' or
+                getattr(self, 'uniform_detection_complete', False)
+            )
+            if not entry_was_saved and not is_complete_uniform:
+                # Schedule clearing main screen after 10 seconds (only if entry was NOT just saved and NOT complete uniform)
                 self._schedule_main_screen_clear()
             else:
-                print(f"⏸️ Skipping _schedule_main_screen_clear - entry was just saved, timer already scheduled")
+                if entry_was_saved:
+                    print(f"⏸️ Skipping _schedule_main_screen_clear - entry was just saved, timer already scheduled")
+                elif is_complete_uniform:
+                    print(f"⏸️ Skipping _schedule_main_screen_clear - COMPLETE UNIFORM detected, timer will be scheduled in record_complete_uniform_entry")
     
     def update_main_screen_with_person_info(self, person_id, person_name, person_type):
         """Update main screen when person taps their ID"""
@@ -10902,7 +10944,32 @@ class GuardMainControl:
                     except Exception as e:
                         print(f"⚠️ WARNING: Could not stop detection before entry check: {e}")
                     
-                    # CRITICAL: Check if student has entry record FIRST (before any retry logic)
+                    # CRITICAL: Check if student entered with complete uniform FIRST
+                    # This is the most reliable check - if they entered with complete uniform, next tap is ALWAYS EXIT
+                    has_complete_uniform_entry = False
+                    if hasattr(self, 'complete_uniform_entry_flags') and rfid in self.complete_uniform_entry_flags:
+                        has_complete_uniform_entry = True
+                        print(f"✅ Student entered with complete uniform (RFID: {rfid}) - next tap is EXIT")
+                    
+                    # ADDITIONAL CHECK: If uniform detection is complete, treat next tap as EXIT
+                    # This handles the case where complete uniform was detected (flag should be set, but double-check)
+                    # CRITICAL: Check even if detection is still active (during 8-second countdown)
+                    if not has_complete_uniform_entry:
+                        # Check if this RFID matches current detection and uniform is complete
+                        # Note: detection_active might still be True during 8-second countdown, but uniform_detection_complete should be True
+                        if (current_rfid_val == rfid and 
+                            hasattr(self, 'uniform_detection_complete') and 
+                            self.uniform_detection_complete):
+                            # Uniform was detected as complete - next tap should be EXIT (even during countdown)
+                            print(f"🔍 Complete uniform detected for this RFID - treating next tap as EXIT (even if detection still active)")
+                            has_complete_uniform_entry = True
+                            # Set the flag if it's not already set (safety measure)
+                            if not hasattr(self, 'complete_uniform_entry_flags'):
+                                self.complete_uniform_entry_flags = {}
+                            self.complete_uniform_entry_flags[rfid] = True
+                            print(f"✅ Set complete uniform entry flag as safety measure")
+                    
+                    # CRITICAL: Check if student has entry record (before any retry logic)
                     # First check local cache (immediate, no Firebase delay), then check Firebase
                     import time
                     has_entry_record = False
@@ -10930,17 +10997,22 @@ class GuardMainControl:
                             print(f"✅ Entry record found in Firebase for RFID {rfid}, added to cache")
                     
                     print(f"🔍 DEBUG: Checking entry record for RFID {rfid}")
+                    print(f"   Has complete uniform entry flag: {has_complete_uniform_entry}")
                     print(f"   Has entry record: {has_entry_record}")
                     print(f"   Event Mode: {getattr(self, 'event_mode_active', False)}")
                     print(f"   Current detection RFID: {current_rfid_val}")
                     print(f"   Detection active flag: {getattr(self, 'detection_active', False)}")
 
-                    if has_entry_record:
+                    # If student entered with complete uniform OR has entry record, treat as EXIT
+                    if has_complete_uniform_entry or has_entry_record:
                         # Student is inside - this is EXIT (CRITICAL: stop any running detection first)
-                        # If entry record exists, ALWAYS treat as EXIT - don't allow detection retry
+                        # If entry record exists OR student entered with complete uniform, ALWAYS treat as EXIT
                         # This prevents detection from starting again after entry is saved
-                        print(f"🎯 Student {student_info.get('name', 'Unknown')} is inside - processing EXIT")
-                        print(f"   Entry record found - treating as EXIT (no detection retry allowed)")
+                        if has_complete_uniform_entry:
+                            print(f"🎯 Student {student_info.get('name', 'Unknown')} entered with complete uniform - processing EXIT (no detection)")
+                        else:
+                            print(f"🎯 Student {student_info.get('name', 'Unknown')} is inside - processing EXIT")
+                        print(f"   Entry record/complete uniform flag found - treating as EXIT (no detection retry allowed)")
                         print(f"   Cache timestamp: {self.recent_entry_cache.get(rfid, 'N/A') if hasattr(self, 'recent_entry_cache') else 'N/A'}")
                         
                         # CRITICAL: Stop any running detection before processing exit
@@ -10960,15 +11032,45 @@ class GuardMainControl:
                         except Exception as e:
                             print(f"⚠️ Error hiding requirements section before EXIT: {e}")
                         
+                        # Clear the complete uniform entry flag after processing exit
+                        # (The entry record check will handle future taps)
+                        if has_complete_uniform_entry and hasattr(self, 'complete_uniform_entry_flags'):
+                            if rfid in self.complete_uniform_entry_flags:
+                                del self.complete_uniform_entry_flags[rfid]
+                                print(f"✅ Cleared complete uniform entry flag for RFID {rfid} after EXIT")
+                        
                         self.handle_permanent_student_timeout(rfid, student_info)
                         return  # Exit early - don't start detection
                     
-                    # If detection is active for the same student, treat as retry (only if Event Mode is OFF and NO entry record)
+                    # If detection is active for the same student, treat as retry (only if Event Mode is OFF and NO entry record and NO complete uniform entry flag)
+                    # CRITICAL: Do NOT treat as retry if student entered with complete uniform - that should be EXIT
                     if not getattr(self, 'event_mode_active', False):
                         if current_rfid_val == rfid and getattr(self, 'detection_active', False):
-                            print(f"🔄 Same student tapping again - treating as retry (no entry record found)")
-                            self.handle_permanent_student_timein(rfid, student_info)
-                            return
+                            # Double-check: if complete uniform entry flag exists, this should be EXIT, not retry
+                            if has_complete_uniform_entry:
+                                print(f"🛑 CRITICAL: Detection active but complete uniform entry flag exists - this should be EXIT, not retry!")
+                                # Process as EXIT instead
+                                try:
+                                    if hasattr(self, 'detection_system') and self.detection_system:
+                                        self.detection_system.stop_detection()
+                                    self.detection_active = False
+                                    self.uniform_detection_complete = False
+                                except Exception as e:
+                                    print(f"⚠️ Warning: Could not stop detection: {e}")
+                                
+                                if hasattr(self, 'complete_uniform_entry_flags') and rfid in self.complete_uniform_entry_flags:
+                                    del self.complete_uniform_entry_flags[rfid]
+                                
+                                self.handle_permanent_student_timeout(rfid, student_info)
+                                return
+                            
+                            # Only treat as retry if no entry record and no complete uniform flag
+                            if not has_entry_record and not has_complete_uniform_entry:
+                                print(f"🔄 Same student tapping again - treating as retry (no entry record found, no complete uniform flag)")
+                                self.handle_permanent_student_timein(rfid, student_info)
+                                return
+                            else:
+                                print(f"🛑 Same student tapping but entry record/flag exists - should be EXIT, not retry")
 
                     # Student is outside - this is ENTRY (or retry)
                     print(f"🎯 Student {student_info.get('name', 'Unknown')} is outside - processing ENTRY/RETRY")
@@ -11470,10 +11572,22 @@ class GuardMainControl:
         try:
             current_time = self.get_current_timestamp()
             
+            # CRITICAL: Ensure student_info has correct student_id before processing
+            # Fetch fresh student info from Firebase to ensure we have the correct student_id
+            if rfid:
+                fresh_student_info = self.get_student_info_by_rfid(rfid)
+                if fresh_student_info:
+                    # Update student_info with fresh data, preserving all fields
+                    student_info.update(fresh_student_info)
+                    # Ensure RFID is preserved
+                    student_info['rfid'] = rfid
+                    print(f"✅ Updated student_info with fresh data from Firebase for RFID: {rfid}")
+                    print(f"   Student ID: {student_info.get('student_id')}, Student Number: {student_info.get('student_number')}")
+            
             # Check if Event Mode is active (should not happen for this function, but check anyway)
             event_mode = self.event_mode_active
             
-            # Log activity
+            # CRITICAL: Log activity to activity log (this was being done but ensure it's working)
             if event_mode:
                 self.add_activity_log(f"Student Entry (Complete Uniform - Event Mode): {student_info['name']} (RFID: {rfid}) - {current_time}")
                 self.add_camera_activity_log(f"ENTRY: {student_info['name']} (Event Mode)")
@@ -11482,6 +11596,8 @@ class GuardMainControl:
                 self.add_camera_activity_log(f"ENTRY: {student_info['name']}")
                 # Add complete uniform detection to activity log
                 self.add_camera_activity_log(f"✅ Complete Uniform Detected: {student_info['name']}")
+            
+            print(f"✅ Activity log entry added for complete uniform entry: {student_info['name']}")
             
             # Clear pending violations when student passes (they succeeded, violations don't count)
             if rfid and rfid in self.active_session_violations:
@@ -11534,13 +11650,92 @@ class GuardMainControl:
             self.recent_entry_cache[rfid] = time.time()
             print(f"✅ Added RFID {rfid} to recent entry cache (timestamp: {self.recent_entry_cache[rfid]})")
             
-            # DO NOT add entry to activity log here - entries should only be logged when explicitly needed
-            # Activity log entries are handled separately and should not show "ENTRY" status
-            # The main screen will show the entry status, but it shouldn't appear in the activity log
+            # CRITICAL: Mark that this student entered with complete uniform
+            # This ensures the next tap will be treated as EXIT without starting detection
+            if not hasattr(self, 'complete_uniform_entry_flags'):
+                self.complete_uniform_entry_flags = {}
+            self.complete_uniform_entry_flags[rfid] = True
+            print(f"✅ Marked RFID {rfid} as complete uniform entry - next tap will be EXIT")
             
-            # Update main screen first
+            # CRITICAL: Clear incomplete_student_info_for_approve when complete uniform entry is recorded
+            # This ensures the main screen can clear properly after 15 seconds
+            if hasattr(self, 'incomplete_student_info_for_approve'):
+                self.incomplete_student_info_for_approve = None
+                print(f"✅ Cleared incomplete_student_info_for_approve - main screen can now clear after 15 seconds")
+            
+            # CRITICAL: Ensure student_info has correct student_id before updating main screen
+            # This ensures the correct ID is displayed (not a different one)
+            student_info = self._ensure_student_number_from_firebase(student_info, rfid)
+            
+            # Update main screen first (with correct student_id)
+            # NOTE: update_main_screen_with_permanent_student will call update_main_screen_with_person
+            # which might try to add to recent entries, but it will skip if status is COMPLETE UNIFORM
+            # So we'll add it explicitly after the update
             if self.main_screen_window and self.main_screen_window.winfo_exists():
                 self.update_main_screen_with_permanent_student(student_info, 'time_in', current_time, rfid=rfid)
+                print(f"✅ Main screen updated with student info - ID should be: {student_info.get('student_id') or student_info.get('student_number')}")
+            
+            # CRITICAL: Add entry to recent entries listbox (main screen activity log)
+            # This ensures the entry shows up in the activity log on the main screen
+            # Do this AFTER updating main screen to ensure student_info has correct data
+            # NOTE: We use add_to_recent_entries only (not direct insertion) to avoid duplicates
+            # The update_main_screen_with_permanent_student already adds it via update_main_screen_with_person,
+            # but that should be skipped for TIME-IN status when called from here
+            try:
+                # CRITICAL: Ensure main screen is open before adding to activity log
+                if not hasattr(self, 'main_screen_window') or not self.main_screen_window or not self.main_screen_window.winfo_exists():
+                    print(f"⚠️ Main screen not open - opening it first")
+                    self.open_main_screen()
+                    # Wait a bit for window to initialize
+                    if hasattr(self, 'root') and self.root:
+                        self.root.update_idletasks()
+                
+                student_number = student_info.get('student_id') or student_info.get('student_number')
+                if not student_number or student_number == rfid:
+                    # Fallback to RFID if student_number not available
+                    student_number = rfid
+                
+                person_data = {
+                    'id': student_number,
+                    'student_id': student_number,
+                    'name': student_info.get('name', f'Student {rfid}'),
+                    'type': 'student',
+                    'course': student_info.get('course', 'Unknown'),
+                    'gender': student_info.get('gender', 'Unknown'),
+                    'timestamp': current_time,
+                    'status': 'TIME-IN',
+                    'action': 'ENTRY',
+                    'force_show': True,  # Force show to bypass duplicate suppression
+                    'rfid': rfid,
+                    'skip_duplicate_check': True  # Flag to indicate this is from record_complete_uniform_entry
+                }
+                
+                # CRITICAL: Use add_to_recent_entries only (it has duplicate suppression logic)
+                # Don't do direct insertion - let add_to_recent_entries handle it to avoid duplicates
+                # Call it synchronously in main thread to ensure it's added immediately
+                if hasattr(self, 'root') and self.root:
+                    # Schedule in main thread but with immediate priority
+                    self.root.after(0, lambda pd=person_data.copy(): self.add_to_recent_entries(pd))
+                else:
+                    self.add_to_recent_entries(person_data)
+                
+                print(f"✅ Entry addition scheduled for: {student_info.get('name')} - ENTRY")
+                print(f"   Student Number: {student_number}, RFID: {rfid}")
+            except Exception as e:
+                print(f"❌ ERROR: Could not add to recent entries: {e}")
+                import traceback
+                traceback.print_exc()
+            
+            # CRITICAL: Clear any pending incomplete uniform info to ensure timer can clear screen
+            # This ensures the clear timer won't be blocked by incomplete_student_info_for_approve
+            if hasattr(self, 'incomplete_student_info_for_approve'):
+                self.incomplete_student_info_for_approve = None
+                print(f"✅ Cleared incomplete_student_info_for_approve to allow main screen clear")
+            
+            # CRITICAL: Clear any pending violations to ensure timer can clear screen
+            if hasattr(self, 'active_session_violations') and rfid and rfid in self.active_session_violations:
+                del self.active_session_violations[rfid]
+                print(f"✅ Cleared active_session_violations for RFID {rfid} to allow main screen clear")
             
             # CRITICAL: Schedule main screen clear timer after entry is recorded
             # This ensures the student information disappears after 10 seconds
@@ -11554,16 +11749,36 @@ class GuardMainControl:
                         pass
                     self.main_screen_clear_timer = None
                 
+                # CRITICAL: Ensure detection flags are set correctly for timer to work
+                # The clear function checks these flags
+                self.detection_active = False
+                self.uniform_detection_complete = True
+                print(f"✅ Set detection flags for clear timer: detection_active=False, uniform_detection_complete=True")
+                
                 # Schedule new timer to clear main screen after 10 seconds
-                # Use a lambda to ensure the function is called correctly
-                def clear_main_screen():
-                    print(f"⏰ Timer fired - clearing main screen after 10 seconds")
-                    self._clear_main_screen_after_delay()
+                # CRITICAL: Capture rfid in closure to ensure it's available when timer fires
+                def clear_main_screen(rfid_param=rfid):  # Capture rfid as parameter
+                    try:
+                        print(f"⏰ Timer fired - clearing main screen after 10 seconds")
+                        print(f"   Current state: detection_active={getattr(self, 'detection_active', 'N/A')}, uniform_detection_complete={getattr(self, 'uniform_detection_complete', 'N/A')}")
+                        print(f"   RFID: {rfid_param}")
+                        # Force clear incomplete_student_info_for_approve before clearing
+                        if hasattr(self, 'incomplete_student_info_for_approve'):
+                            self.incomplete_student_info_for_approve = None
+                        # Force clear violations before clearing
+                        if hasattr(self, 'active_session_violations') and rfid_param and rfid_param in self.active_session_violations:
+                            del self.active_session_violations[rfid_param]
+                        self._clear_main_screen_after_delay()
+                    except Exception as e:
+                        print(f"❌ ERROR in clear_main_screen timer callback: {e}")
+                        import traceback
+                        traceback.print_exc()
                 
                 self.main_screen_clear_timer = self.root.after(10000, clear_main_screen)
                 print(f"✅ Scheduled main screen clear after 10 seconds (entry recorded) - timer ID: {self.main_screen_clear_timer}")
+                print(f"   Timer will fire at: {current_time} + 10 seconds")
             except Exception as e:
-                print(f"⚠️ Warning: Could not schedule main screen clear timer: {e}")
+                print(f"❌ ERROR: Could not schedule main screen clear timer: {e}")
                 import traceback
                 traceback.print_exc()
             
@@ -11612,6 +11827,37 @@ class GuardMainControl:
             print(f"🔍 DEBUG handle_permanent_student_timein: student_info rfid field = {student_info.get('rfid', 'NOT FOUND') if student_info else 'N/A'}")
             print(f"🔍 DEBUG handle_permanent_student_timein: event_mode_active = {getattr(self, 'event_mode_active', False)}")
             
+            # CRITICAL: Check if student entered with complete uniform FIRST
+            # This is the most reliable check - if they entered with complete uniform, next tap is ALWAYS EXIT
+            has_complete_uniform_entry = False
+            if hasattr(self, 'complete_uniform_entry_flags') and rfid in self.complete_uniform_entry_flags:
+                has_complete_uniform_entry = True
+                print(f"✅ Student entered with complete uniform (RFID: {rfid}) - this should be EXIT, not detection start")
+            
+            # ADDITIONAL CHECK: If uniform detection is complete, treat next tap as EXIT
+            # This handles the case where complete uniform was detected (flag should be set, but double-check)
+            # CRITICAL: Check even if detection is still active (during 8-second countdown)
+            if not has_complete_uniform_entry:
+                # Check if uniform detection is complete for this RFID
+                current_rfid_val = None
+                if hasattr(self, 'detection_system') and self.detection_system:
+                    detection_service = getattr(self.detection_system, 'detection_service', None)
+                    if detection_service:
+                        current_rfid_val = getattr(detection_service, 'current_rfid', None)
+                
+                # Note: detection_active might still be True during 8-second countdown, but uniform_detection_complete should be True
+                if (current_rfid_val == rfid and 
+                    hasattr(self, 'uniform_detection_complete') and 
+                    self.uniform_detection_complete):
+                    # Uniform was detected as complete - next tap should be EXIT (even during countdown)
+                    print(f"🔍 Complete uniform detected for this RFID in handle_permanent_student_timein - treating as EXIT (even if detection still active)")
+                    has_complete_uniform_entry = True
+                    # Set the flag if it's not already set (safety measure)
+                    if not hasattr(self, 'complete_uniform_entry_flags'):
+                        self.complete_uniform_entry_flags = {}
+                    self.complete_uniform_entry_flags[rfid] = True
+                    print(f"✅ Set complete uniform entry flag as safety measure in handle_permanent_student_timein")
+            
             # CRITICAL: Check entry record FIRST (before any other logic)
             # First check local cache (immediate, no Firebase delay), then check Firebase
             import time
@@ -11639,8 +11885,12 @@ class GuardMainControl:
                     self.recent_entry_cache[rfid] = time.time()
                     print(f"✅ Entry record found in Firebase for RFID {rfid}, added to cache (handle_permanent_student_timein)")
             
-            if has_entry_record:
-                print(f"🛑 CRITICAL: Entry record found in handle_permanent_student_timein - this should be EXIT!")
+            # If student entered with complete uniform OR has entry record, treat as EXIT
+            if has_complete_uniform_entry or has_entry_record:
+                if has_complete_uniform_entry:
+                    print(f"🛑 CRITICAL: Student entered with complete uniform - this should be EXIT, not detection start!")
+                else:
+                    print(f"🛑 CRITICAL: Entry record found in handle_permanent_student_timein - this should be EXIT!")
                 print(f"   Processing EXIT instead of starting detection")
                 
                 # Stop any running detection immediately
@@ -11651,6 +11901,13 @@ class GuardMainControl:
                     self.uniform_detection_complete = False
                 except Exception as e:
                     print(f"⚠️ Warning: Could not stop detection: {e}")
+                
+                # Clear the complete uniform entry flag after processing exit
+                # (The entry record check will handle future taps)
+                if has_complete_uniform_entry and hasattr(self, 'complete_uniform_entry_flags'):
+                    if rfid in self.complete_uniform_entry_flags:
+                        del self.complete_uniform_entry_flags[rfid]
+                        print(f"✅ Cleared complete uniform entry flag for RFID {rfid} after EXIT")
                 
                 # Process as EXIT
                 self.handle_permanent_student_timeout(rfid, student_info)
@@ -13173,6 +13430,13 @@ class GuardMainControl:
                                 print(f"   - Cache timestamp: {self.recent_entry_cache[current_rfid]}")
                                 print(f"   - Next tap will be recognized as EXIT")
                                 
+                                # CRITICAL: Mark that this student entered (via APPROVE button)
+                                # This ensures the next tap will be treated as EXIT without starting detection
+                                if not hasattr(self, 'complete_uniform_entry_flags'):
+                                    self.complete_uniform_entry_flags = {}
+                                self.complete_uniform_entry_flags[current_rfid] = True
+                                print(f"✅ Marked RFID {current_rfid} as entry (via APPROVE) - next tap will be EXIT")
+                                
                                 # CRITICAL: Force delay and retry logic to ensure Firebase write is committed
                                 # Try up to 3 times to verify entry was saved (with increasing delays)
                                 verify_entry = False
@@ -13915,7 +14179,7 @@ class GuardMainControl:
                 if violation_doc.exists:
                     # Update existing violation document
                     existing_data = violation_doc.to_dict()
-                    violation_count = existing_data.get('violation_count', 0) + 1
+                    violation_count = min(existing_data.get('violation_count', 0) + 1, 3)  # Cap at 3
                     
                     violation_update_data = {
                         'student_id': student_id,
@@ -14077,7 +14341,7 @@ class GuardMainControl:
                         violation_count = 1
                         if violation_doc.exists:
                             existing_data = violation_doc.to_dict()
-                            violation_count = existing_data.get('violation_count', 0) + 1  # Increment once
+                            violation_count = min(existing_data.get('violation_count', 0) + 1, 3)  # Increment once, cap at 3
                         else:
                             # Create new document
                             violation_data = {
@@ -15434,23 +15698,26 @@ class GuardMainControl:
                     pass
             
             # Schedule auto-entry after 8 seconds
-            def auto_entry_callback():
+            # CRITICAL: Capture rfid and student_info in closure
+            def auto_entry_callback(rfid_param=rfid, student_info_param=student_info.copy() if student_info else None):
                 try:
-                    # Check if DENIED was clicked (would cancel auto-entry)
+                    print(f"🔍 Auto-entry callback fired - checking if should proceed...")
+                    print(f"   RFID: {rfid_param}, Student: {student_info_param.get('name', 'Unknown') if student_info_param else 'Unknown'}")
+                    
+                    # CRITICAL: Only check if DENIED was explicitly clicked
+                    # If DENIED wasn't clicked, ALWAYS proceed with auto-entry
                     if hasattr(self, 'denied_button_clicked') and self.denied_button_clicked:
-                        print("⏭️ Auto-entry cancelled - DENIED button was clicked")
+                        print("⏭️ Auto-entry cancelled - DENIED button was clicked by guard")
                         return
                     
-                    # Check if buttons are still enabled (guard hasn't made decision)
-                    if hasattr(self, 'approve_button') and self.approve_button:
-                        button_state = str(self.approve_button.cget('state'))
-                        if button_state == 'normal':
-                            print("✅ Auto-entry triggered - 8 seconds elapsed, guard didn't click DENIED")
-                            self._execute_complete_uniform_auto_entry(rfid, student_info)
-                        else:
-                            print("⏭️ Auto-entry skipped - guard already made decision")
+                    # DENIED was not clicked - proceed with auto-entry
+                    print(f"✅ Auto-entry triggered - 8 seconds elapsed, DENIED was not clicked")
+                    print(f"   Proceeding with automatic entry recording...")
+                    self._execute_complete_uniform_auto_entry(rfid_param, student_info_param)
                 except Exception as e:
-                    print(f"⚠️ Error in auto-entry callback: {e}")
+                    print(f"❌ ERROR in auto-entry callback: {e}")
+                    import traceback
+                    traceback.print_exc()
             
             self.complete_uniform_auto_entry_timer = self.root.after(8000, auto_entry_callback)  # 8 seconds
             print(f"⏱️ Auto-entry scheduled for 8 seconds - guard can click DENIED to cancel")
@@ -15463,7 +15730,16 @@ class GuardMainControl:
         try:
             print(f"✅ Executing auto-entry for complete uniform: {student_info.get('name', 'Unknown')}")
             
-            # Record complete uniform entry
+            # CRITICAL: Ensure student_info has correct student_id before recording entry
+            # This ensures the correct ID is displayed and logged
+            if rfid:
+                fresh_student_info = self.get_student_info_by_rfid(rfid)
+                if fresh_student_info:
+                    student_info.update(fresh_student_info)
+                    student_info['rfid'] = rfid
+                    print(f"✅ Updated student_info with fresh data in auto-entry for RFID: {rfid}")
+            
+            # Record complete uniform entry (this will update main screen with correct ID)
             self.record_complete_uniform_entry(rfid, student_info)
             
             # Open gate
@@ -15472,24 +15748,8 @@ class GuardMainControl:
             # Update gate status
             self.gate_status_label.config(text="🔓 Gate: Unlocked", fg='#10b981')
             
-            # Update main screen
-            from datetime import datetime
-            current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            person_info = {
-                'id': rfid,
-                'name': student_info.get('name', 'Unknown Student'),
-                'type': 'student',
-                'course': student_info.get('course', 'Unknown'),
-                'gender': student_info.get('gender', 'Unknown'),
-                'timestamp': current_time,
-                'status': 'COMPLETE UNIFORM',
-                'action': 'ENTRY',
-                'guard_id': self.current_guard_id or 'Unknown'
-            }
-            
-            if self.main_screen_window and self.main_screen_window.winfo_exists():
-                self.update_main_screen_with_person(person_info)
-                self.add_to_recent_entries(person_info)
+            # NOTE: Main screen is already updated by record_complete_uniform_entry()
+            # No need to update again here - this was causing duplicate/incorrect ID display
             
             # Show success message
             self.show_green_success_message("Entry Approved (Auto)", 
@@ -15533,8 +15793,10 @@ class GuardMainControl:
             # Hide requirements section
             self.hide_requirements_section()
             
-            # Clear main screen after gate action
-            self.root.after(3500, self.clear_main_screen_after_gate_action)
+            # REMOVED: Don't call clear_main_screen_after_gate_action here
+            # The timer from record_complete_uniform_entry will handle clearing after 10 seconds
+            # This was canceling the timer from record_complete_uniform_entry
+            # self.root.after(3500, self.clear_main_screen_after_gate_action)  # REMOVED
             
             # Schedule status update after unlock duration
             self.root.after(3500, self.update_gate_status_locked)
@@ -15575,6 +15837,15 @@ class GuardMainControl:
                 return
             
             print(f"✅ Handling complete uniform for: {student_info.get('name', 'Unknown')}")
+            
+            # CRITICAL: Set the complete uniform entry flag IMMEDIATELY when complete uniform is detected
+            # This ensures that if student taps RFID again (even during 8-second countdown), it will be treated as EXIT
+            # The flag will be used to prevent detection from starting on the next tap
+            if not hasattr(self, 'complete_uniform_entry_flags'):
+                self.complete_uniform_entry_flags = {}
+            self.complete_uniform_entry_flags[rfid] = True
+            print(f"✅ CRITICAL: Set complete uniform entry flag for RFID {rfid} IMMEDIATELY upon detection")
+            print(f"   Next tap will be treated as EXIT (even if entry not yet recorded)")
             
             # Store student info for potential auto-entry
             self.complete_uniform_student_info = student_info.copy() if student_info else None
@@ -15719,9 +15990,11 @@ class GuardMainControl:
                 self.person_id_entry.config(state=tk.NORMAL)
                 print(f"🔓 ID input field enabled - detection completed (complete uniform)")
             
-            # CRITICAL: Do NOT mark detection as inactive here - keep it active until entry is recorded
-            # Detection will continue running in the background
-            # self.detection_active = False  # REMOVED - keep detection active until entry recorded
+            # CRITICAL: Set uniform_detection_complete = True to indicate complete uniform was detected
+            # But keep detection_active = True until entry is recorded (so camera keeps running)
+            # However, we need to allow the clear timer to work, so we'll handle this in the clear function
+            self.uniform_detection_complete = True
+            # Keep detection_active = True for now (will be set to False in record_complete_uniform_entry)
             
         except Exception as e:
             print(f"❌ Error handling complete uniform detection: {e}")
@@ -16067,67 +16340,33 @@ class GuardMainControl:
     def clear_main_screen_after_gate_action(self):
         """Clear main screen after gate control button is clicked"""
         try:
-            # CRITICAL: If entry was just saved, schedule a 15-second timer to clear main screen
-            # Check if entry was recently saved by checking if detection_active is False and uniform_detection_complete is True
+            # CRITICAL: If entry was just saved, DON'T cancel the existing timer
+            # The timer from record_complete_uniform_entry should handle clearing after 10 seconds
             if hasattr(self, 'detection_active') and not self.detection_active:
                 if hasattr(self, 'uniform_detection_complete') and self.uniform_detection_complete:
-                    # Entry was just processed - schedule 15-second timer to clear main screen
-                    print(f"✅ Entry was just saved - scheduling 15-second timer to return to standby")
+                    # Entry was just processed - DON'T schedule a new timer, let existing one work
+                    print(f"✅ Entry was just saved - keeping existing timer from record_complete_uniform_entry")
+                    print(f"   Existing timer ID: {getattr(self, 'main_screen_clear_timer', 'None')}")
                     
-                    # Cancel any pending auto-clear timer
-                    if hasattr(self, 'main_screen_clear_timer') and self.main_screen_clear_timer is not None:
-                        try:
-                            self.root.after_cancel(self.main_screen_clear_timer)
-                        except Exception:
-                            pass
-                        self.main_screen_clear_timer = None
-                    
-                    # Clear violation flags
+                    # Just clear violation flags, but DON'T cancel/reschedule timer
                     self.incomplete_student_info_for_approve = None
                     
-                    # CRITICAL: Clear active_session_violations to prevent blocking the clear timer
-                    # Violations have already been finalized and saved to Firebase
                     if hasattr(self, 'active_session_violations') and self.active_session_violations:
-                        # Get current RFID if available
                         current_rfid = getattr(self, 'current_rfid_for_timer', None)
                         if current_rfid and current_rfid in self.active_session_violations:
                             del self.active_session_violations[current_rfid]
-                            print(f"✅ Cleared active_session_violations for RFID {current_rfid} (violations already finalized)")
-                        # Also clear any remaining violations (defensive)
+                            print(f"✅ Cleared active_session_violations for RFID {current_rfid}")
                         self.active_session_violations.clear()
-                        print(f"✅ Cleared all active_session_violations (entry was saved)")
                     
-                    # CRITICAL: Check if this is an approved violation entry (re-entry scenario)
-                    # For approved violation entries, DENIED button should stay enabled for at least 10 seconds
-                    # Don't reset denied button state immediately - it will be disabled by the 10-second timer
-                    # Check if DENIED button is currently enabled (indicates approved violation re-entry)
-                    is_approved_violation_entry = False
-                    if hasattr(self, 'deny_button') and self.deny_button:
-                        try:
-                            current_state = self.deny_button.cget('state')
-                            if current_state == tk.NORMAL:
-                                # DENIED is enabled - this might be an approved violation entry
-                                # Check if we have an approved violation flag (student_id check)
-                                is_approved_violation_entry = True
-                                print(f"⏸️ DENIED button is enabled - skipping immediate reset (will be disabled after 10 seconds)")
-                        except Exception:
-                            pass
-                    
-                    # Reset denied button state only if NOT an approved violation entry
-                    # For approved violation entries, DENIED will be disabled by the 10-second timer
-                    if not is_approved_violation_entry:
-                        self._reset_denied_button_state()
-                    else:
-                        # For approved violation entries, only reset the state flags, don't disable buttons
-                        self.denied_button_clicked = False
-                        self.original_detection_state = None
-                        self.original_uniform_status = None
-                        print(f"✅ Reset denied button state flags (DENIED button will stay enabled for 10 seconds)")
-                    
-                    # Make checkboxes read-only
+                    # Reset button states
+                    self._reset_denied_button_state()
                     self._make_requirement_checkboxes_editable(False)
                     
-            # Schedule 15-second timer to clear main screen and return to standby
+                    # CRITICAL: Return early - DON'T schedule a new timer
+                    return
+            
+            # For non-entry scenarios (CANCEL, DENIED without entry, etc.), schedule timer normally
+            # Schedule 10-second timer to clear main screen and return to standby
             # CRITICAL: Cancel any existing timer first to avoid conflicts
             if hasattr(self, 'main_screen_clear_timer') and self.main_screen_clear_timer is not None:
                 try:
@@ -16137,7 +16376,7 @@ class GuardMainControl:
                     pass
             
             self.main_screen_clear_timer = self.root.after(10000, self._clear_main_screen_after_delay)
-            print(f"✅ Scheduled main screen clear after 10 seconds (entry was saved) - timer ID: {self.main_screen_clear_timer}")
+            print(f"✅ Scheduled main screen clear after 10 seconds (non-entry scenario) - timer ID: {self.main_screen_clear_timer}")
             
             return  # Exit early - don't clear main screen immediately
             
@@ -18326,13 +18565,27 @@ class GuardMainControl:
                     status_val = str(person_info.get('status', '')).upper()
                     action_val = str(person_info.get('action', '')).upper()
                     # Don't log if it's a student with COMPLETE UNIFORM status (entry will be logged later)
-                    if person_type == 'student' and (status_val == 'COMPLETE UNIFORM' or action_val == 'DETECTING'):
-                        print(f"⏭️ Skipping activity log entry for student with COMPLETE UNIFORM - will be logged in record_complete_uniform_entry")
+                    # Also don't log if it's TIME-IN and uniform_detection_complete is True (entry will be logged in record_complete_uniform_entry)
+                    is_complete_uniform_entry = (
+                        person_type == 'student' and 
+                        (status_val == 'COMPLETE UNIFORM' or action_val == 'DETECTING' or
+                         (status_val == 'TIME-IN' and getattr(self, 'uniform_detection_complete', False)))
+                    )
+                    if is_complete_uniform_entry:
+                        if status_val == 'COMPLETE UNIFORM' or action_val == 'DETECTING':
+                            print(f"⏭️ Skipping activity log entry for student with COMPLETE UNIFORM - will be logged in record_complete_uniform_entry")
+                        else:
+                            print(f"⏭️ Skipping activity log entry for TIME-IN (complete uniform entry) - will be logged in record_complete_uniform_entry")
                     else:
                         self.add_to_recent_entries(person_info)
             
-            # Schedule clearing main screen after 15 seconds (15000 milliseconds)
-            self._schedule_main_screen_clear()
+            # Schedule clearing main screen after 10 seconds (10000 milliseconds)
+            # CRITICAL: Don't schedule if status is COMPLETE UNIFORM - timer will be scheduled in record_complete_uniform_entry
+            # The _schedule_main_screen_clear function will also check for uniform_detection_complete
+            if person_info.get('status', '').upper() != 'COMPLETE UNIFORM':
+                self._schedule_main_screen_clear()
+            else:
+                print(f"⏸️ Skipping timer schedule in update_main_screen_with_person - COMPLETE UNIFORM, timer will be scheduled in record_complete_uniform_entry")
             
             print(f"SUCCESS: Main screen updated with {person_info['name']} ({person_info['status']})")
             
@@ -18342,6 +18595,12 @@ class GuardMainControl:
     def _schedule_main_screen_clear(self):
         """Schedule clearing the main screen after 15 seconds, but skip if violation is pending or DENIED was clicked"""
         try:
+            # CRITICAL: Don't schedule timer if uniform detection is complete
+            # Timer will be scheduled in record_complete_uniform_entry after entry is recorded
+            if hasattr(self, 'uniform_detection_complete') and self.uniform_detection_complete:
+                print(f"⏸️ Main screen clear skipped - COMPLETE UNIFORM detected, timer will be scheduled in record_complete_uniform_entry")
+                return
+            
             # Check if DENIED button was clicked - if so, don't schedule auto-clear (waiting for guard decision)
             if hasattr(self, 'denied_button_clicked') and self.denied_button_clicked:
                 print(f"⏸️ Main screen clear skipped - DENIED button clicked, waiting for guard decision")
@@ -18379,7 +18638,15 @@ class GuardMainControl:
     def _clear_main_screen_after_delay(self):
         """Clear the main screen person display and return to standby"""
         try:
-            print(f"🔍 _clear_main_screen_after_delay() called - starting clear process")
+            print(f"🔍 ========== _clear_main_screen_after_delay() CALLED ==========")
+            print(f"🔍 Timer ID: {getattr(self, 'main_screen_clear_timer', 'None')}")
+            print(f"🔍 detection_active: {getattr(self, 'detection_active', 'N/A')}")
+            print(f"🔍 uniform_detection_complete: {getattr(self, 'uniform_detection_complete', 'N/A')}")
+            print(f"🔍 denied_button_clicked: {getattr(self, 'denied_button_clicked', 'N/A')}")
+            print(f"🔍 incomplete_student_info_for_approve: {getattr(self, 'incomplete_student_info_for_approve', 'N/A')}")
+            print(f"🔍 active_session_violations: {getattr(self, 'active_session_violations', {})}")
+            print(f"🔍 Starting clear process...")
+            
             # Clear the timer reference
             self.main_screen_clear_timer = None
             
@@ -18388,13 +18655,27 @@ class GuardMainControl:
                 print(f"⏸️ Main screen clear cancelled - DENIED button clicked, waiting for guard decision")
                 return
             
-            # Check if detection is still active - if so, don't clear yet
-            # (Detection might still be running and we don't want to interrupt it)
+            # Check if detection is still active - but if entry was saved (uniform_detection_complete=True),
+            # we should clear regardless of detection_active status
+            entry_was_saved = (
+                hasattr(self, 'detection_active') and not self.detection_active and
+                hasattr(self, 'uniform_detection_complete') and self.uniform_detection_complete
+            )
+            
+            # If detection is active BUT uniform is complete, this means entry was recorded
+            # but detection_active wasn't set to False yet (race condition)
+            # In this case, we should still clear
             if hasattr(self, 'detection_active') and self.detection_active:
-                print(f"⏸️ Main screen clear skipped - detection still active")
-                # Reschedule for another 10 seconds
-                self._schedule_main_screen_clear()
-                return
+                if hasattr(self, 'uniform_detection_complete') and self.uniform_detection_complete:
+                    # Uniform is complete - entry was likely recorded, clear anyway
+                    print(f"✅ Detection active but uniform complete - entry was recorded, proceeding with clear")
+                    # Force set detection_active to False since entry was recorded
+                    self.detection_active = False
+                else:
+                    print(f"⏸️ Main screen clear skipped - detection still active (uniform not complete)")
+                    # Reschedule for another 10 seconds
+                    self._schedule_main_screen_clear()
+                    return
             
             # CRITICAL: If entry was just saved (detection_active=False, uniform_detection_complete=True),
             # we should clear regardless of violations - this timer was scheduled specifically for that purpose
@@ -18407,20 +18688,38 @@ class GuardMainControl:
             
             # CRITICAL: Check for pending incomplete uniform BEFORE clearing screen
             # If incomplete uniform is pending, DO NOT clear screen - guard needs to make a decision
+            # BUT: If entry was saved (complete uniform), we should clear regardless
             has_pending_incomplete_uniform = (
                 hasattr(self, 'incomplete_student_info_for_approve') and 
                 self.incomplete_student_info_for_approve is not None
             )
             
-            if has_pending_incomplete_uniform:
+            # Only block clearing if incomplete uniform is pending AND entry was NOT saved
+            # If entry was saved (complete uniform), clear the screen even if incomplete_student_info_for_approve exists
+            if has_pending_incomplete_uniform and not entry_was_saved:
                 print(f"⏸️ Main screen clear CANCELLED - incomplete uniform pending, waiting for guard decision")
                 print(f"   Buttons remain enabled for guard to choose ACCESS GRANTED, CANCEL, or DENIED")
                 return
+            elif has_pending_incomplete_uniform and entry_was_saved:
+                print(f"✅ Entry was saved (complete uniform) - clearing incomplete_student_info_for_approve and proceeding with clear")
+                # Clear it since entry was already saved
+                self.incomplete_student_info_for_approve = None
             
-            # CRITICAL: If detection is not active, entry was saved - ALWAYS clear the screen
-            # Don't check for violations - just clear after 10 seconds as scheduled
-            if not self.detection_active:
-                print(f"✅ Detection not active - entry was saved, proceeding with main screen clear")
+            # CRITICAL: If entry was saved (complete uniform), ALWAYS clear the screen
+            # Don't check for violations or other conditions - just clear after 10 seconds as scheduled
+            if entry_was_saved:
+                print(f"✅ Entry was saved (complete uniform) - proceeding with main screen clear (bypassing all checks)")
+                # Force clear any blocking conditions
+                if hasattr(self, 'incomplete_student_info_for_approve'):
+                    self.incomplete_student_info_for_approve = None
+                if hasattr(self, 'active_session_violations') and self.active_session_violations:
+                    # Clear violations for current RFID if available
+                    current_rfid = getattr(self, 'current_rfid_for_timer', None)
+                    if current_rfid and current_rfid in self.active_session_violations:
+                        del self.active_session_violations[current_rfid]
+                        print(f"✅ Cleared active_session_violations for RFID {current_rfid} (entry was saved)")
+            elif not self.detection_active:
+                print(f"✅ Detection not active - proceeding with main screen clear")
             else:
                 # Detection still active - check for violations only if entry was NOT saved
                 if not entry_was_saved:
@@ -18434,16 +18733,26 @@ class GuardMainControl:
                         print(f"⏸️ Main screen clear skipped - violation pending, waiting for gate control button")
                         return
             
-            # Clear all widgets from person display frame
+            # CRITICAL: Clear all widgets from person display frame
+            print(f"🔧 Clearing person display frame...")
             if hasattr(self, 'person_display_frame'):
-                for widget in self.person_display_frame.winfo_children():
+                widgets_cleared = 0
+                for widget in list(self.person_display_frame.winfo_children()):  # Use list() to avoid modification during iteration
                     try:
                         widget.destroy()
-                    except Exception:
-                        pass
+                        widgets_cleared += 1
+                    except Exception as e:
+                        print(f"⚠️ Warning: Could not destroy widget: {e}")
+                print(f"✅ Cleared {widgets_cleared} widgets from person display frame")
+            else:
+                print(f"⚠️ Warning: person_display_frame not found")
             
             # Return to standby mode - show standby message
-            self.show_standby_message()
+            try:
+                self.show_standby_message()
+                print(f"✅ Standby message shown")
+            except Exception as e:
+                print(f"⚠️ Warning: Could not show standby message: {e}")
             
             # CRITICAL: Check if there's a pending incomplete uniform before disabling buttons
             # If incomplete uniform is pending, buttons MUST stay enabled for guard to make a decision

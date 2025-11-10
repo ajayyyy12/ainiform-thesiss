@@ -1,0 +1,141 @@
+﻿
+  capture_timestamped.log:161:2025-10-28T05:24:50.2174602+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:162:2025-10-28T05:24:50.2184605+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:163:2025-10-28T05:24:50.2194590+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:164:2025-10-28T05:24:50.2208792+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:165:2025-10-28T05:24:50.2219940+08:00 ≡ƒô╣ Guard camera frame 60 - Camera active: True
+  capture_timestamped.log:166:2025-10-28T05:24:50.2229935+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:167:2025-10-28T05:24:50.2239918+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:168:2025-10-28T05:24:50.2239918+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:169:2025-10-28T05:24:50.2249911+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:170:2025-10-28T05:24:50.2249911+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:171:2025-10-28T05:24:50.2259906+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:172:2025-10-28T05:24:50.2269904+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:173:2025-10-28T05:24:50.2269904+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:174:2025-10-28T05:24:50.2276989+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:175:2025-10-28T05:24:50.2286924+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:176:2025-10-28T05:24:50.2286924+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:177:2025-10-28T05:24:50.2296917+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:178:2025-10-28T05:24:50.2296917+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:179:2025-10-28T05:24:50.2307209+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:180:2025-10-28T05:24:50.2315617+08:00 ≡ƒô╣ Camera frame updated successfully
+> capture_timestamped.log:181:2025-10-28T05:24:50.2335607+08:00 DEBUG: Looking up student with RFID: 0095365253
+> capture_timestamped.log:182:2025-10-28T05:24:50.2335607+08:00 SUCCESS: Found student by RFID 0095365253: Allen Panganiban
+  capture_timestamped.log:183:2025-10-28T05:24:50.2345612+08:00 
+  capture_timestamped.log:184:2025-10-28T05:24:50.2355606+08:00 DEBUG: Student data fields: ['Student Number', 'Gender', 'Gmail', 'Name', 'Senior High School']
+  capture_timestamped.log:185:2025-10-28T05:24:50.2375588+08:00 ≡ƒöì RFID Tap Debug:
+> capture_timestamped.log:186:2025-10-28T05:24:50.2385573+08:00    Tapped RFID: 0095365253
+  capture_timestamped.log:187:2025-10-28T05:24:50.2405562+08:00    Current detection RFID: None
+  capture_timestamped.log:188:2025-10-28T05:24:50.2405562+08:00    Detection active: False
+  capture_timestamped.log:189:2025-10-28T05:24:50.2415556+08:00    Has entry record: False
+  capture_timestamped.log:190:2025-10-28T05:24:50.2435548+08:00 ≡ƒÄ» Student Allen Panganiban
+  capture_timestamped.log:191:2025-10-28T05:24:50.2445540+08:00  is outside - processing ENTRY/RETRY
+  capture_timestamped.log:192:2025-10-28T05:24:50.2465535+08:00 ≡ƒô¥ Activity Log: Student Detection Started: Allen Panganiban
+> capture_timestamped.log:193:2025-10-28T05:24:50.2485523+08:00  (RFID: 0095365253) - 2025-10-28 05:24:50
+  capture_timestamped.log:194:2025-10-28T05:24:50.2495513+08:00 ≡ƒ¢æ Stopping guard camera feed...
+  capture_timestamped.log:195:2025-10-28T05:24:50.2505513+08:00 Γ£à Guard camera active flag set to False
+  capture_timestamped.log:196:2025-10-28T05:24:50.2515518+08:00 ≡ƒöä Releasing guard camera cap...
+  capture_timestamped.log:197:2025-10-28T05:24:53.0012585+08:00 [ WARN:0@37.389] global cap.cpp:480 cv::VideoCapture::open VIDEOIO(DSHOW): backend is 
+generally available but can't be used to capture by index
+  capture_timestamped.log:198:2025-10-28T05:24:56.4585014+08:00 [ WARN:3@40.846] global cap_msmf.cpp:1795 CvCapture_MSMF::grabFrame videoio(MSMF): can't grab 
+frame. Error: -1072873821
+  capture_timestamped.log:199:2025-10-28T05:24:56.4687968+08:00 [ WARN:3@40.856] global cap_msmf.cpp:1795 CvCapture_MSMF::grabFrame videoio(MSMF): can't grab 
+frame. Error: -1072873821
+  capture_timestamped.log:200:2025-10-28T05:24:56.4791851+08:00 [ WARN:3@40.867] global cap_msmf.cpp:1795 CvCapture_MSMF::grabFrame videoio(MSMF): can't grab 
+frame. Error: -1072873821
+  capture_timestamped.log:201:2025-10-28T05:24:56.4893169+08:00 [ WARN:3@40.877] global cap_msmf.cpp:1795 CvCapture_MSMF::grabFrame videoio(MSMF): can't grab 
+frame. Error: -1072873821
+  capture_timestamped.log:202:2025-10-28T05:24:56.5003212+08:00 [ WARN:3@40.888] global cap_msmf.cpp:1795 CvCapture_MSMF::grabFrame videoio(MSMF): can't grab 
+frame. Error: -1072873821
+  capture_timestamped.log:203:2025-10-28T05:24:56.5113215+08:00 [ WARN:3@40.899] global cap_msmf.cpp:1795 CvCapture_MSMF::grabFrame videoio(MSMF): can't grab 
+frame. Error: -1072873821
+  capture_timestamped.log:204:2025-10-28T05:24:56.5233640+08:00 [ WARN:3@40.910] global cap_msmf.cpp:1795 CvCapture_MSMF::grabFrame videoio(MSMF): can't grab 
+frame. Error: -1072873821
+  capture_timestamped.log:205:2025-10-28T05:24:56.5393547+08:00 [ WARN:3@40.922] global cap_msmf.cpp:1795 CvCapture_MSMF::grabFrame videoio(MSMF): can't grab 
+frame. Error: -1072873821
+  capture_timestamped.log:206:2025-10-28T05:24:56.5453510+08:00 [ WARN:3@40.933] global cap_msmf.cpp:1795 CvCapture_MSMF::grabFrame videoio(MSMF): can't grab 
+frame. Error: -1072873821
+  capture_timestamped.log:207:2025-10-28T05:24:56.5554862+08:00 [ WARN:3@40.943] global cap_msmf.cpp:1795 CvCapture_MSMF::grabFrame videoio(MSMF): can't grab 
+frame. Error: -1072873821
+  capture_timestamped.log:208:2025-10-28T05:24:56.5664797+08:00 [ WARN:3@40.954] global cap_msmf.cpp:1795 CvCapture_MSMF::grabFrame videoio(MSMF): can't grab 
+frame. Error: -1072873821
+  capture_timestamped.log:209:2025-10-28T05:24:56.5774730+08:00 [ WARN:3@40.965] global cap_msmf.cpp:1795 CvCapture_MSMF::grabFrame videoio(MSMF): can't grab 
+frame. Error: -1072873821
+  capture_timestamped.log:210:2025-10-28T05:24:56.5884660+08:00 [ WARN:3@40.976] global cap_msmf.cpp:1795 CvCapture_MSMF::grabFrame videoio(MSMF): can't grab 
+frame. Error: -1072873821
+  capture_timestamped.log:211:2025-10-28T05:24:56.5924632+08:00 Γ£à Guard camera released
+  capture_timestamped.log:212:2025-10-28T05:24:56.5934629+08:00 Γ£à Guard camera cap cleared
+  capture_timestamped.log:213:2025-10-28T05:24:56.5944631+08:00 ΓÅ│ Waiting for guard camera thread to finish...
+  capture_timestamped.log:214:2025-10-28T05:24:56.5954634+08:00 ΓÜá∩╕Å Guard camera thread did not finish in time
+  capture_timestamped.log:215:2025-10-28T05:24:56.5974615+08:00 Γ£à Guard camera feed stopped
+  capture_timestamped.log:216:2025-10-28T05:24:56.5984603+08:00 ≡ƒô¥ Activity Log: ≡ƒ¢æ Guard camera feed stopped
+  capture_timestamped.log:217:2025-10-28T05:24:56.5994608+08:00 ≡ƒöì Course detection: 'SHS STEM' -> 'SHS STEM'
+> capture_timestamped.log:218:2025-10-28T05:24:56.6014609+08:00 ≡ƒöì Student info: {'student_id': '02000123456', 'name': 'Allen Panganiban\n', 'course': 'SHS 
+STEM', 'gender': 'Male', 'rfid': '0095365253'}
+  capture_timestamped.log:219:2025-10-28T05:24:56.6034575+08:00 ≡ƒöì Course check: SHS STEM in ['BSCPE', 'COMPUTER ENGINEERING', 'COMPUTER ENGINEERING 
+TECHNOLOGY']
+  capture_timestamped.log:220:2025-10-28T05:24:56.6044566+08:00 ≡ƒöì Routing detection based on course: SHS STEM
+  capture_timestamped.log:221:2025-10-28T05:24:56.6054567+08:00 ≡ƒÄô Switching to SHS detection for Allen Panganiban
+  capture_timestamped.log:222:2025-10-28T05:24:56.6054567+08:00  (SHS STEM, Male)
+  capture_timestamped.log:223:2025-10-28T05:24:56.6134522+08:00 ≡ƒÄô Using shs.pt model for SHS student
+  capture_timestamped.log:224:2025-10-28T05:24:56.6174501+08:00 ≡ƒô¥ Activity Log: ≡ƒÄô Starting SHS detection for Allen Panganiban
+  capture_timestamped.log:225:2025-10-28T05:24:56.6184494+08:00  (SHS STEM, Male)
+  capture_timestamped.log:226:2025-10-28T05:24:56.6194486+08:00 SUCCESS: Student found in Firebase: Allen Panganiban
+  capture_timestamped.log:227:2025-10-28T05:24:56.6204478+08:00  (SHS STEM)
+  capture_timestamped.log:228:2025-10-28T05:24:56.6214469+08:00 INFO: Switching to model: shs.pt
+  capture_timestamped.log:229:2025-10-28T05:24:56.6224467+08:00 SUCCESS: Student found in Firebase: Allen Panganiban
+  capture_timestamped.log:230:2025-10-28T05:24:56.6244462+08:00  (SHS STEM)
+  capture_timestamped.log:231:2025-10-28T05:24:56.6264447+08:00 ≡ƒôï Student: Allen Panganiban
+  capture_timestamped.log:232:2025-10-28T05:24:56.6274440+08:00  | Course: SHS STEM | Gender: Male
+  capture_timestamped.log:233:2025-10-28T05:24:56.6284433+08:00 ≡ƒñû Selected Model: shs.pt
+  capture_timestamped.log:234:2025-10-28T05:24:56.6284433+08:00 SUCCESS: Student found in Firebase: Allen Panganiban
+  capture_timestamped.log:235:2025-10-28T05:24:56.6294431+08:00  (SHS STEM)
+  capture_timestamped.log:236:2025-10-28T05:24:56.6304426+08:00 SUCCESS: Camera label updated for Allen Panganiban
+> capture_timestamped.log:237:2025-10-28T05:24:56.6314419+08:00  (0095365253)
+  capture_timestamped.log:238:2025-10-28T05:24:56.6314419+08:00 DEBUG: Uniform tracking reset
+  capture_timestamped.log:239:2025-10-28T05:24:56.6324414+08:00 SUCCESS: Student found in Firebase: Allen Panganiban
+  capture_timestamped.log:240:2025-10-28T05:24:56.6334412+08:00  (SHS STEM)
+  capture_timestamped.log:241:2025-10-28T05:24:56.6334412+08:00 SUCCESS: Main screen updated with student: Allen Panganiban
+> capture_timestamped.log:242:2025-10-28T05:24:56.6344405+08:00  (0095365253)
+  capture_timestamped.log:243:2025-10-28T05:24:56.6354395+08:00 DEBUG: CV2_AVAILABLE: True, YOLO_AVAILABLE: True
+  capture_timestamped.log:244:2025-10-28T05:24:56.6364392+08:00 ≡ƒô¥ Activity Log: DEBUG: CV2_AVAILABLE: True, YOLO_AVAILABLE: True
+  capture_timestamped.log:245:2025-10-28T05:24:56.6374392+08:00 DEBUG: Starting real detection with integrated system
+  capture_timestamped.log:246:2025-10-28T05:24:56.6384374+08:00 ≡ƒô¥ Activity Log: DEBUG: Starting real detection with integrated system
+  capture_timestamped.log:247:2025-10-28T05:24:56.6394379+08:00 ≡ƒöì Starting integrated detection for Allen Panganiban
+  capture_timestamped.log:248:2025-10-28T05:24:56.6394379+08:00  (student)
+  capture_timestamped.log:249:2025-10-28T05:24:56.6404379+08:00 ≡ƒô¥ Activity Log: ≡ƒöì Starting integrated detection for Allen Panganiban
+  capture_timestamped.log:250:2025-10-28T05:24:56.6414456+08:00  (student)
+  capture_timestamped.log:251:2025-10-28T05:24:56.6434362+08:00 Γä╣∩╕Å Guard camera already stopped - skipping stop_guard_camera_feed()
+  capture_timestamped.log:252:2025-10-28T05:24:56.6444356+08:00 ≡ƒöº Initializing DetectionSystem with model: bsba_female.pt
+  capture_timestamped.log:253:2025-10-28T05:24:56.6474331+08:00 ≡ƒöº Requested detection1: force backend DSHOW
+  capture_timestamped.log:254:2025-10-28T05:24:56.6494320+08:00 Γ£à Detection service initialized with model: bsba_female.pt
+  capture_timestamped.log:255:2025-10-28T05:24:56.6534308+08:00 Γ£à BSCPE tracker created by default: True
+  capture_timestamped.log:256:2025-10-28T05:24:56.6554286+08:00 Γ£à BSCPE tracker phase: waiting_polo_pants
+  capture_timestamped.log:257:2025-10-28T05:24:56.6584271+08:00 Γ£à DetectionSystem initialized with detection service
+  capture_timestamped.log:258:2025-10-28T05:24:56.6594293+08:00 Γ£à DetectionSystem initialized successfully
+  capture_timestamped.log:259:2025-10-28T05:24:56.6614253+08:00 ≡ƒô¥ Activity Log: Γ£à DetectionSystem initialized successfully
+  capture_timestamped.log:260:2025-10-28T05:24:56.6624245+08:00 ΓÜá∩╕Å Timeout waiting for detection service frames after GUI handoff (3s)
+  capture_timestamped.log:261:2025-10-28T05:24:56.6634239+08:00 SUCCESS: Student found in Firebase: Allen Panganiban
+  capture_timestamped.log:262:2025-10-28T05:24:56.6654250+08:00  (SHS STEM)
+  capture_timestamped.log:263:2025-10-28T05:24:56.6664226+08:00 ≡ƒöä Switching to model: shs.pt
+  capture_timestamped.log:264:2025-10-28T05:24:56.6684200+08:00 Γ£à Integrated detection started successfully for Allen Panganiban
+  capture_timestamped.log:265:2025-10-28T05:24:56.6704212+08:00 
+  capture_timestamped.log:266:2025-10-28T05:24:56.6744171+08:00 ≡ƒô¥ Activity Log: Γ£à Integrated detection started successfully for Allen Panganiban
+  capture_timestamped.log:267:2025-10-28T05:24:56.6764167+08:00 
+  capture_timestamped.log:268:2025-10-28T05:24:56.6774160+08:00 ≡ƒô¥ Activity Log: Detection started for permanent student: Allen Panganiban
+  capture_timestamped.log:269:2025-10-28T05:24:56.6794191+08:00  (SHS STEM)
+  capture_timestamped.log:270:2025-10-28T05:24:56.6804138+08:00 ≡ƒô╣ Camera frame updated successfully
+  capture_timestamped.log:271:2025-10-28T05:24:56.6814129+08:00 Γ£à Detection service initialized with model: shs.pt
+  capture_timestamped.log:272:2025-10-28T05:24:56.6824129+08:00 Γ£à BSCPE tracker created by default: True
+  capture_timestamped.log:273:2025-10-28T05:24:56.6824129+08:00 Γ£à BSCPE tracker phase: waiting_polo_pants
+  capture_timestamped.log:274:2025-10-28T05:24:56.6854141+08:00 ≡ƒ¢æ Guard camera loop ended
+  capture_timestamped.log:275:2025-10-28T05:24:56.6864109+08:00 1761600296.368 ≡ƒöä Setting existing camera for detection service...
+  capture_timestamped.log:276:2025-10-28T05:24:56.6884429+08:00 ≡ƒöä Force releasing camera...
+  capture_timestamped.log:277:2025-10-28T05:24:56.6894112+08:00 Γ£à Camera force release complete
+  capture_timestamped.log:278:2025-10-28T05:24:56.6904087+08:00 1761600296.438 ≡ƒöÄ Provided camera isOpened=True
+  capture_timestamped.log:279:2025-10-28T05:24:56.6934072+08:00 ≡ƒöü Capture thread started
+  capture_timestamped.log:280:2025-10-28T05:24:56.6944057+08:00 1761600296.438 Γ£à Capture thread started for existing camera
+  capture_timestamped.log:281:2025-10-28T05:24:56.6954055+08:00 1761600296.488 Γ£à Existing camera is producing frames after attach
+  capture_timestamped.log:282:2025-10-28T05:24:56.6954055+08:00 1761600296.488 Γ£à Using provided camera for detection
+
+
