@@ -1,43 +1,74 @@
-# All files are now included - nothing is ignored
-# (Previous ignore rules commented out for reference)
+# Sensitive files - NEVER commit these
+serviceAccountKey.json
+*.json
+*.key
+*.pem
+*.p12
+*.pfx
 
-# Sensitive files
-# serviceAccountKey.json
-# *.json
+# Python cache and compiled files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
 
-# Python
-# __pycache__/
-# *.py[cod]
-# *$py.class
-# *.so
-# .Python
-# env/
-# venv/
-# ENV/
-# .venv
+# Virtual environments
+env/
+venv/
+ENV/
+.venv/
+env.bak/
+venv.bak/
 
-# Model files
-# *.pt
-# *.pth
-# *.onnx
+# Model files (can be very large)
+*.pt
+*.pth
+*.onnx
+*.h5
+*.pb
+*.tflite
 
 # Logs
-# *.log
+*.log
+*.log.*
 
-# IDE
-# .vscode/
-# .idea/
-# *.swp
-# *.swo
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
 
-# OS
-# .DS_Store
-# Thumbs.db
+# Debug and output directories
+debug_outputs/
+comparison_outputs/
+outputs/
+temp/
+tmp/
 
-# Debug outputs
-# debug_outputs/
-# comparison_outputs/
-
-# Images (if you don't want to commit them)
+# Images (if you don't want to commit them - uncomment if needed)
 # student_images/
 # teacher_images/
+
+# OS files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Desktop.ini
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints
+
+# Environment variables
+.env
+.env.local
+.env.*.local
