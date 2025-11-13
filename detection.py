@@ -3,7 +3,7 @@ from ultralytics import YOLO
 
 def main():
     # Load your trained YOLO model
-    model = YOLO("shs.pt")
+    model = YOLO("ict and eng.pt")
 
     # Open the default camera
     cap = cv2.VideoCapture(0)

@@ -63,7 +63,7 @@ except ImportError:
     print("⚠️ PIL/Pillow not available. Install with: pip install Pillow")
 
 CONF_THRESHOLD_BSBA = 0.27
-CONF_THRESHOLD_ICT = 0.2
+CONF_THRESHOLD_ICT = 0.5
 CONF_THRESHOLD_DEFAULT = 0.35  # fallback confidence
 
 REQUIRED_PARTS = {
@@ -403,6 +403,15 @@ class DetectionSystem:
             import traceback; traceback.print_exc()
             return False
             
+        # Stop guard camera when detection starts (so detection camera feed is shown)
+        if hasattr(self, 'main_ui') and self.main_ui:
+            try:
+                if hasattr(self.main_ui, 'guard_camera_active') and self.main_ui.guard_camera_active:
+                    print("🛑 Stopping guard camera to show detection camera feed")
+                    self.main_ui.stop_guard_camera_feed()
+            except Exception as e:
+                print(f"⚠️ Failed to stop guard camera: {e}")
+        
         # Start detection loop
         self.detection_active = True
         self.detection_thread = threading.Thread(target=self._detection_loop, daemon=True)
@@ -493,6 +502,15 @@ class DetectionSystem:
             import traceback; traceback.print_exc()
             return False
             
+        # Stop guard camera when detection starts (so detection camera feed is shown)
+        if hasattr(self, 'main_ui') and self.main_ui:
+            try:
+                if hasattr(self.main_ui, 'guard_camera_active') and self.main_ui.guard_camera_active:
+                    print("🛑 Stopping guard camera to show detection camera feed")
+                    self.main_ui.stop_guard_camera_feed()
+            except Exception as e:
+                print(f"⚠️ Failed to stop guard camera: {e}")
+        
         # Start detection loop
         self.detection_active = True
         self.detection_thread = threading.Thread(target=self._detection_loop, daemon=True)
@@ -511,6 +529,15 @@ class DetectionSystem:
     def stop_detection(self):
         """Stop detection and release camera control"""
         self.detection_active = False
+        
+        # Restart guard camera when detection stops (so plain feed is shown again)
+        if hasattr(self, 'main_ui') and self.main_ui:
+            try:
+                if not (hasattr(self.main_ui, 'guard_camera_active') and self.main_ui.guard_camera_active):
+                    print("🔄 Restarting guard camera after detection stopped")
+                    self.main_ui.start_guard_camera_feed()
+            except Exception as e:
+                print(f"⚠️ Failed to restart guard camera: {e}")
 
         # Attempt to stop detection loop first
         try:
@@ -650,9 +677,37 @@ class DetectionSystem:
                 else:
                     print(f"🔍 No BSCPE tracker found - detection_service: {hasattr(self.detection_service, 'bscpe_tracker')}, tracker: {getattr(self.detection_service, 'bscpe_tracker', None)}")
                 
-                # Detection camera does NOT display video - only updates checkboxes
-                # Display camera handles video feed separately
-                # Removed: self.ui_callback(annotated_frame) - detection camera doesn't display video
+                # Store annotated frame for display in guard camera feed
+                # This allows the guard camera to show detection results (bounding boxes, ROI zone)
+                if hasattr(self, 'main_ui') and self.main_ui:
+                    try:
+                        # Store the latest annotated frame with thread-safe access
+                        if not hasattr(self.main_ui, '_latest_detection_frame_lock'):
+                            import threading
+                            self.main_ui._latest_detection_frame_lock = threading.Lock()
+                        with self.main_ui._latest_detection_frame_lock:
+                            self.main_ui._latest_detection_frame = annotated_frame.copy() if annotated_frame is not None else None
+                            self.main_ui._latest_detection_frame_time = time.time()
+                        
+                        # Directly update camera feed with annotated frame (includes ROI zone and bounding boxes)
+                        if annotated_frame is not None:
+                            try:
+                                # Debug: Print frame info
+                                if frame_count % 30 == 0:
+                                    roi_enabled = False
+                                    if hasattr(self, 'detection_service') and self.detection_service:
+                                        roi_enabled = getattr(self.detection_service, 'roi_enabled', False)
+                                    print(f"📹 Updating camera feed with detection frame: shape={annotated_frame.shape}, ROI enabled={roi_enabled}")
+                                self.main_ui.update_camera_feed(annotated_frame)
+                            except Exception as e:
+                                print(f"⚠️ Failed to update camera feed with detection frame: {e}")
+                                import traceback
+                                traceback.print_exc()
+                    except Exception as e:
+                        print(f"⚠️ Failed to store detection frame: {e}")
+                
+                # Detection camera now displays video with bounding boxes and ROI zone
+                # The annotated frame is directly sent to update_camera_feed above
                 
                 # Also update detected classes list in the UI if available.
                 # Only update when this frame was actually processed (not skipped)
@@ -830,8 +885,8 @@ class GuardMainControl:
         # Model configuration - use default that exists or will be overridden
         self.current_model_path = "bsba_female.pt"  # Default, will be overridden when student taps ID
         # Detection parameters - Optimized for visibility
-        self.conf_threshold = 0.1  # Very low threshold to show all detections
-        self.iou_threshold = 0.1   # Lower threshold for better overlap detection
+        self.conf_threshold = 0.7  # Higher threshold to reduce false positives
+        self.iou_threshold = 0.4   # Lower threshold for better overlap detection
         self.frame_skip = 1        # Process every frame for better detection
         self.prev_time = time.time()
         self.fps = 0
@@ -2709,15 +2764,26 @@ class GuardMainControl:
 
                         frame_count += 1
                         
-                        # Always show plain guard monitoring status in UI (no detection overlay)
+                        # Skip guard camera updates when detection is active (detection camera handles display)
+                        detection_active = getattr(self, 'detection_active', False)
+                        if detection_active:
+                            # Detection is active - skip guard camera frame updates
+                            # The detection loop will update the camera feed directly with annotated frames
+                            time.sleep(0.033)
+                            continue
+                        
+                        # Guard camera is active - show plain monitoring feed
+                        display_frame = frame.copy()
+                        
+                        # Always show guard monitoring status in UI
                         font = cv2.FONT_HERSHEY_SIMPLEX
-                        cv2.putText(frame, "GUARD MONITORING", (10, 30), font, 0.8, (0, 255, 255), 2)
-                        cv2.putText(frame, "Camera Active - No Detection", (10, 60), font, 0.6, (255, 255, 255), 2)
-                        cv2.putText(frame, "Waiting for student RFID...", (10, 90), font, 0.5, (0, 255, 0), 2)
+                        cv2.putText(display_frame, "GUARD MONITORING", (10, 30), font, 0.8, (0, 255, 255), 2)
+                        cv2.putText(display_frame, "Camera Active - No Detection", (10, 60), font, 0.6, (255, 255, 255), 2)
+                        cv2.putText(display_frame, "Waiting for student RFID...", (10, 90), font, 0.5, (0, 255, 0), 2)
 
                                 # Update UI
                         try:
-                            self.update_camera_feed(frame)
+                            self.update_camera_feed(display_frame)
                         except Exception:
                             pass
 
@@ -2831,9 +2897,53 @@ class GuardMainControl:
                         
                         frame_count += 1
                         
-                        # Update LIVE CAMERA FEED panel with video frame
+                        # Skip display camera updates when detection is active (detection camera handles display)
+                        # Check if detection is active by looking for external detection stream thread
+                        detection_active = (
+                            hasattr(self, 'external_detection_stream_thread') and 
+                            self.external_detection_stream_thread and 
+                            self.external_detection_stream_thread.is_alive()
+                        )
+                        
+                        if detection_active:
+                            # Detection is active - skip display camera frame updates
+                            # The detection stream will update the camera feed with annotated frames
+                            time.sleep(0.033)
+                            continue
+                        
+                        # Display camera is active - show plain monitoring feed with ROI zone
+                        # Draw ROI zone on frame so students know where to stand
+                        display_frame = frame.copy()
+                        frame_h, frame_w = display_frame.shape[:2]
+                        
+                        # Calculate centered ROI zone (adjust size as needed)
+                        # ROI size: 130x250 (tighter box for better positioning)
+                        roi_width = 130
+                        roi_height = 250
+                        
+                        # Center the ROI in the frame
+                        roi_left = (frame_w - roi_width) // 2
+                        roi_top = (frame_h - roi_height) // 2
+                        roi_right = roi_left + roi_width
+                        roi_bottom = roi_top + roi_height
+                        
+                        # Ensure ROI coordinates are within frame bounds
+                        roi_left = max(0, min(roi_left, frame_w - 1))
+                        roi_top = max(0, min(roi_top, frame_h - 1))
+                        roi_right = max(roi_left + 1, min(roi_right, frame_w - 1))
+                        roi_bottom = max(roi_top + 1, min(roi_bottom, frame_h - 1))
+                        
+                        # Draw ROI zone rectangle with yellow border (thicker line for visibility)
+                        cv2.rectangle(display_frame, (roi_left, roi_top), (roi_right, roi_bottom), (255, 255, 0), 3)
+                        
+                        # Draw label above ROI zone (ensure it's visible)
+                        label_y = max(25, roi_top - 5)  # Ensure label is at least 25 pixels from top
+                        cv2.putText(display_frame, "RFID Zone - Stand Here", (roi_left, label_y),
+                                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2)
+                        
+                        # Update LIVE CAMERA FEED panel with video frame (with ROI zone)
                         try:
-                            self.update_camera_feed(frame)
+                            self.update_camera_feed(display_frame)
                         except Exception as e:
                             print(f"⚠️ Error updating display camera feed: {e}")
                         
@@ -3549,6 +3659,15 @@ class GuardMainControl:
             except Exception:
                 pass
         
+        # Close gate and reset gate status to Locked when returning to standby mode
+        try:
+            self.close_gate()
+            if hasattr(self, 'gate_status_label') and self.gate_status_label:
+                self.gate_status_label.config(text="🔒 Gate: Locked", fg='#dc2626')
+            print("🔒 Gate closed and status reset to Locked (standby mode)")
+        except Exception as e:
+            print(f"⚠️ Warning: Could not close gate on standby: {e}")
+        
         # Clear previous content
         for widget in self.person_display_frame.winfo_children():
             widget.destroy()
@@ -3769,8 +3888,12 @@ class GuardMainControl:
             if not action:
                 status = str(person_data.get('status', '')).upper()
                 # DETECTING and INCOMPLETE UNIFORM should NOT be logged as ENTRY
-                # Handle Event Mode status
-                if 'TIME-IN' in status or 'EVENT MODE' in status or status in ('TIME-IN', 'ENTRY', 'COMPLETE UNIFORM'):
+                # Handle Event Mode status - check for ENTRY (EVENT MODE) or EXIT (EVENT MODE)
+                if 'ENTRY (EVENT MODE)' in status or ('ENTRY' in status and 'EVENT MODE' in status):
+                    action = 'ENTRY'
+                elif 'EXIT (EVENT MODE)' in status or ('EXIT' in status and 'EVENT MODE' in status):
+                    action = 'EXIT'
+                elif 'TIME-IN' in status or status in ('TIME-IN', 'ENTRY', 'COMPLETE UNIFORM'):
                     action = 'ENTRY'
                 elif 'TIME-OUT' in status or status in ('TIME-OUT', 'EXIT', 'EXITED'):
                     action = 'EXIT'
@@ -3811,37 +3934,54 @@ class GuardMainControl:
             # Check if this is Event Mode entry - always show Event Mode entries
             is_event_mode = person_data.get('event_mode', False) or getattr(self, 'event_mode_active', False)
             
-            # Suppression window: 1 second for normal entries, always show Event Mode entries
-            SUPPRESSION_WINDOW = 1.0 if not is_event_mode else 0.0  # seconds
+            # Suppression window: 2 seconds for normal entries to prevent only rapid duplicates (same action within 2s)
+            # This allows legitimate re-entries/exits to be logged
+            SUPPRESSION_WINDOW = 2.0 if not is_event_mode else 0.0  # seconds
             now = datetime.now()
 
             # Check if this entry should bypass duplicate suppression (e.g., complete uniform entry)
             force_show = person_data.get('force_show', False)
             skip_duplicate_check = person_data.get('skip_duplicate_check', False)
             
-            # CRITICAL: Even with force_show, check if entry already exists in listbox to prevent duplicates
-            # This prevents multiple entries from being added when called multiple times
+            # CRITICAL: Check listbox only for rapid duplicates (within 1 second) to prevent accidental double-taps
+            # But allow legitimate re-entries/exits to be logged
             entry_already_exists = False
             if hasattr(self, 'recent_entries_listbox') and self.recent_entries_listbox:
                 try:
                     if self.recent_entries_listbox.winfo_exists():
-                        # Check if an entry with the same name and action already exists in the listbox
-                        # Only check the first few entries (most recent) to avoid false positives
-                        listbox_items = self.recent_entries_listbox.get(0, min(5, self.recent_entries_listbox.size()))
-                        # Format expected entry text (without full timestamp match, just name and action)
-                        expected_pattern = f"{name} ({person_type.upper()}) - {action}"
-                        for item in listbox_items:
-                            if expected_pattern in str(item):
-                                # Found a matching entry in recent entries - this is likely a duplicate
-                                entry_already_exists = True
-                                print(f"⚠️ Entry already exists in recent activity log: {expected_pattern}")
-                                break
+                        # Check only the most recent entry (first 1) for rapid duplicates
+                        listbox_items = self.recent_entries_listbox.get(0, min(1, self.recent_entries_listbox.size()))
+                        if listbox_items:
+                            # Format expected entry text
+                            timestamp_str = timestamp.split()[1] if ' ' in timestamp else timestamp  # Get time part only
+                            expected_pattern = f"{name} ({person_type.upper()}) - {action}"
+                            item_str = str(listbox_items[0])
+                            
+                            # Only check if same name, type, and action, and timestamp is VERY close (within 1 second)
+                            if expected_pattern in item_str:
+                                try:
+                                    import re
+                                    # Look for timestamp pattern [HH:MM:SS] in the item
+                                    time_match = re.search(r'\[(\d{2}:\d{2}:\d{2})\]', item_str)
+                                    if time_match:
+                                        item_time_str = time_match.group(1)
+                                        # Compare times - if within 1 second, consider it rapid duplicate
+                                        from datetime import datetime
+                                        item_time = datetime.strptime(item_time_str, "%H:%M:%S").time()
+                                        current_time_obj = datetime.strptime(timestamp_str, "%H:%M:%S").time() if ':' in timestamp_str else None
+                                        if current_time_obj:
+                                            time_diff = abs((datetime.combine(datetime.today(), item_time) - datetime.combine(datetime.today(), current_time_obj)).total_seconds())
+                                            if time_diff < 1.0:  # Within 1 second - rapid duplicate
+                                                entry_already_exists = True
+                                                print(f"⚠️ Rapid duplicate detected (within 1s): {expected_pattern}")
+                                except Exception:
+                                    pass  # If we can't parse, don't block it
                 except Exception as e:
                     print(f"⚠️ Warning: Could not check listbox for duplicates: {e}")
             
-            # If entry already exists and we're not forcing a new one, skip
+            # Only skip if it's a rapid duplicate (within 1 second) and not forcing
             if entry_already_exists and not force_show:
-                print(f"⚠️ Skipping entry: duplicate entry already exists in activity log")
+                print(f"⚠️ Skipping entry: rapid duplicate detected in activity log")
                 return
             
             # For Event Mode or forced entries, always show entries (skip duplicate checks)
@@ -3855,19 +3995,22 @@ class GuardMainControl:
                 elif is_event_mode:
                     print(f"✅ Event Mode entry - skipping duplicate suppression")
             else:
-                # If duplicate of most recent global entry, skip inserting (only for normal mode)
-                if last_key == key:
-                    print(f"⚠️ Skipping entry: duplicate of most recent entry (key={key})")
-                    return
-
-                # If same person had the same action very recently, skip to avoid duplicates
+                # Only suppress if same person had the EXACT same action within the suppression window (2 seconds)
+                # This prevents rapid duplicate taps but allows legitimate re-entries/exits
                 try:
                     last_action, last_ts = self.last_logged_action.get(canonical_id, (None, None))
-                    if last_action == str(action).upper() and last_ts and (now - last_ts).total_seconds() < SUPPRESSION_WINDOW:
-                        # Suppress duplicate for same person/action within suppression window
+                    if last_action == str(action).upper() and last_ts:
                         elapsed = (now - last_ts).total_seconds()
-                        print(f"⚠️ Skipping entry: same action '{action}' within suppression window ({elapsed:.1f}s < {SUPPRESSION_WINDOW}s)")
-                        return
+                        if elapsed < SUPPRESSION_WINDOW:
+                            # Only suppress if within 2 seconds - this is a rapid duplicate
+                            print(f"⚠️ Skipping entry: rapid duplicate '{action}' within suppression window ({elapsed:.1f}s < {SUPPRESSION_WINDOW}s)")
+                            return
+                        else:
+                            # Same action but outside suppression window - allow it (legitimate re-entry/exit)
+                            print(f"✅ Allowing entry: same action '{action}' but outside suppression window ({elapsed:.1f}s >= {SUPPRESSION_WINDOW}s) - legitimate re-tap")
+                    else:
+                        # Different action or first time - always allow
+                        print(f"✅ Allowing entry: different action or first time for this person")
                 except Exception as e:
                     print(f"⚠️ Warning: Error checking suppression window: {e}")
 
@@ -4102,10 +4245,13 @@ class GuardMainControl:
             # Create person data
             # For students, don't set action to ENTRY - set to DETECTING until uniform is complete
             # In Event Mode, show ENTRY status instead of DETECTING
+            # Note: This function doesn't have person_info, so we can't check entry/exit status here
+            # The status will be determined in update_main_screen_with_person based on person_info
             if person_type.lower() == 'student':
                 if getattr(self, 'event_mode_active', False):
+                    # In Event Mode, default to ENTRY (actual status will be set in update_main_screen_with_person)
                     action_val = 'ENTRY'
-                    status_val = 'TIME-IN (EVENT MODE)'
+                    status_val = 'ENTRY (EVENT MODE)'
                     # In Event Mode, detection is NOT active
                     self.detection_active = False
                     self.uniform_detection_complete = False
@@ -6761,7 +6907,8 @@ class GuardMainControl:
         self.companion_count_var = tk.StringVar(value="0")
         
         # Companion count dropdown - aligned to the right, same width as surname field
-        companion_options = ["0", "1", "2", "3", "4", "5", "6+"]
+        # Create options from 0 to 20 (scrollable)
+        companion_options = [str(i) for i in range(21)]  # 0 to 20
         # Align to the right, same width as surname
         companion_grid = tk.Frame(companion_frame, bg='#ffffff')
         companion_grid.pack(anchor=tk.E, fill=tk.X)
@@ -6771,7 +6918,8 @@ class GuardMainControl:
             values=companion_options,
             font=('Arial', 12),
             state='readonly',
-            width=25
+            width=25,
+            height=20  # Show up to 20 items in dropdown (scrollable)
         )
         self.companion_count_dropdown.grid(row=0, column=0, sticky=tk.E)
         
@@ -9212,46 +9360,16 @@ class GuardMainControl:
             if current_status == 'EXIT':
                 # This tap is ENTRY
                 self.rfid_status_tracker[rfid] = 'ENTRY'
-                # Update main screen with visitor name (no detection)
-                try:
-                    person_info = {
-                        'id': visitor_info.get('visitor_id', rfid),
-                        'name': visitor_info.get('name', f'Visitor {rfid}'),
-                        'type': 'visitor',
-                        'course': 'N/A',
-                        'gender': 'N/A',
-                        'timestamp': self.get_current_timestamp(),
-                        'status': 'TIME-IN',
-                        'action': 'ENTRY',
-                        'rfid': rfid
-                    }
-                    if self.main_screen_window and self.main_screen_window.winfo_exists():
-                        self.update_main_screen_with_person(person_info)
-                except Exception:
-                    pass
+                # Don't update main screen here - handle_visitor_timein will do it
+                # This prevents duplicate entries in activity log
 
                 self.handle_visitor_timein(rfid, visitor_info)
                 print(f"SUCCESS: Visitor {visitor_info.get('name', 'Unknown')} - ENTRY")
             else:
                 # This tap is EXIT
                 self.rfid_status_tracker[rfid] = 'EXIT'
-                # Update main screen to TIME-OUT display for visitor
-                try:
-                    person_info = {
-                        'id': visitor_info.get('visitor_id', rfid),
-                        'name': visitor_info.get('name', f'Visitor {rfid}'),
-                        'type': 'visitor',
-                        'course': 'N/A',
-                        'gender': 'N/A',
-                        'timestamp': self.get_current_timestamp(),
-                        'status': 'TIME-OUT',
-                        'action': 'EXIT',
-                        'rfid': rfid
-                    }
-                    if self.main_screen_window and self.main_screen_window.winfo_exists():
-                        self.update_main_screen_with_person(person_info)
-                except Exception:
-                    pass
+                # Don't update main screen here - handle_visitor_timeout will do it
+                # This prevents duplicate entries in activity log
 
                 self.handle_visitor_timeout(rfid, visitor_info)
                 print(f"SUCCESS: Visitor {visitor_info.get('name', 'Unknown')} - EXIT")
@@ -9290,24 +9408,15 @@ class GuardMainControl:
             except Exception:
                 pass
             
-            # Ensure recent entries shows this as ENTRY
-            try:
-                person_data_entry = {
-                    'id': visitor_info.get('visitor_id', rfid),
-                    'name': visitor_info.get('name', f'Visitor {rfid}'),
-                    'type': 'visitor',
-                    'timestamp': current_time,
-                    'status': 'TIME-IN',
-                    'action': 'ENTRY',
-                    'guard_id': self.current_guard_id or 'Unknown'
-                }
-                self.add_to_recent_entries(person_data_entry)
-            except Exception:
-                pass
-
-            # Update main screen
+            # Update main screen (this will also add to recent entries via update_main_screen_with_visitor -> update_main_screen_with_person)
+            # Don't call add_to_recent_entries here to avoid duplicates
             if self.main_screen_window and self.main_screen_window.winfo_exists():
                 self.update_main_screen_with_visitor(visitor_info, 'time_in', current_time)
+            
+            # Open gate and update gate status for visitor entry
+            self.open_gate()
+            if self.main_screen_window and self.main_screen_window.winfo_exists():
+                self.update_main_screen_with_gate_status("UNLOCKED", "VISITOR ENTRY")
             
             # Show success message - NO DETECTION for visitors
             self.show_green_success_message("Visitor Time-In", 
@@ -9379,20 +9488,13 @@ class GuardMainControl:
             if self.main_screen_window and self.main_screen_window.winfo_exists():
                 self.update_main_screen_with_visitor(visitor_info, 'time_out', current_time, duration=str(duration))
             
-            # Ensure recent entries shows this as EXIT
-            try:
-                person_data_exit = {
-                    'id': visitor_info.get('visitor_id', rfid),
-                    'name': visitor_info.get('name', f'Visitor {rfid}'),
-                    'type': 'visitor',
-                    'timestamp': current_time,
-                    'status': 'TIME-OUT',
-                    'action': 'EXIT',
-                    'guard_id': self.current_guard_id or 'Unknown'
-                }
-                self.add_to_recent_entries(person_data_exit)
-            except Exception:
-                pass
+            # Close gate and update gate status for visitor exit
+            self.close_gate()
+            if self.main_screen_window and self.main_screen_window.winfo_exists():
+                self.update_main_screen_with_gate_status("LOCKED", "VISITOR EXIT")
+            
+            # Don't call add_to_recent_entries here - update_main_screen_with_visitor will do it
+            # This prevents duplicate entries in activity log
 
             # Reset RFID for reuse
             self.reset_visitor_rfid(rfid)
@@ -9506,6 +9608,11 @@ class GuardMainControl:
                         # No need to manually add again to avoid duplicates
                 except Exception:
                     pass
+                
+                # Open gate and update gate status for teacher entry
+                self.open_gate()
+                if self.main_screen_window and self.main_screen_window.winfo_exists():
+                    self.update_main_screen_with_gate_status("UNLOCKED", "TEACHER ENTRY")
 
                 print(f"SUCCESS: Teacher {teacher_info.get('name', 'Unknown')} - ENTRY")
             else:
@@ -9535,6 +9642,11 @@ class GuardMainControl:
                         # No need to manually add again to avoid duplicates
                 except Exception:
                     pass
+                
+                # Open gate and update gate status for teacher exit (keep open for guard control)
+                self.open_gate()
+                if self.main_screen_window and self.main_screen_window.winfo_exists():
+                    self.update_main_screen_with_gate_status("UNLOCKED", "TEACHER EXIT")
 
                 print(f"SUCCESS: Teacher {teacher_info.get('name', 'Unknown')} - EXIT")
                 
@@ -10484,9 +10596,9 @@ class GuardMainControl:
                                 print(f"✅ DEBUG: Student has active entry from today ({entry_time_str}) - no exit record found after it")
                                 return True
                             else:
-                                # Has exit record - student is outside
+                                # Has exit record - student is outside, can re-enter
                                 exit_time_str = exit_activities[0].get('timestamp') if exit_activities else 'Unknown'
-                                print(f"🔍 DEBUG: Student has entry from today ({entry_time_str}) but also has exit record ({exit_time_str}) - treating as outside")
+                                print(f"🔍 DEBUG: Student has entry from today ({entry_time_str}) but also has exit record ({exit_time_str}) - treating as outside (can re-enter)")
                                 return False
                                 
                         except ValueError as e:
@@ -11650,6 +11762,11 @@ class GuardMainControl:
             self.recent_entry_cache[rfid] = time.time()
             print(f"✅ Added RFID {rfid} to recent entry cache (timestamp: {self.recent_entry_cache[rfid]})")
             
+            # Open gate and update gate status for student entry
+            self.open_gate()
+            if self.main_screen_window and self.main_screen_window.winfo_exists():
+                self.update_main_screen_with_gate_status("UNLOCKED", "STUDENT ENTRY")
+            
             # CRITICAL: Mark that this student entered with complete uniform
             # This ensures the next tap will be treated as EXIT without starting detection
             if not hasattr(self, 'complete_uniform_entry_flags'):
@@ -12017,7 +12134,7 @@ class GuardMainControl:
                 # Auto-open gate
                 self.open_gate()
                 if self.main_screen_window and self.main_screen_window.winfo_exists():
-                    self.update_main_screen_with_gate_status("OPEN", "APPROVED (VIOLATION APPROVED)")
+                    self.update_main_screen_with_gate_status("UNLOCKED", "APPROVED (VIOLATION APPROVED)")
                 
                 # Show success message
                 self.show_green_success_message("Entry Recorded (Approved Violation)", 
@@ -12077,129 +12194,182 @@ class GuardMainControl:
                 
                 return  # Exit early - no detection needed
             
-            # Check if Event Mode is active - bypass detection and auto-record entry
+            # Check if Event Mode is active - bypass detection and toggle entry/exit
             event_mode = getattr(self, 'event_mode_active', False)
             print(f"🔍 DEBUG: Event Mode check: event_mode_active = {event_mode}")
             if event_mode:
-                print(f"🎉 Event Mode active - bypassing uniform detection for {student_info.get('name', 'Unknown')}")
-                # Add detailed activity log entry
-                activity_msg = f"Student Entry (Event Mode): {student_info['name']} (ID: {student_info.get('student_id', rfid)}) - {current_time}"
-                self.add_activity_log(activity_msg)
-                print(f"📝 Activity log: {activity_msg}")
+                # Initialize RFID status tracker for event mode toggle
+                if not hasattr(self, 'rfid_status_tracker'):
+                    self.rfid_status_tracker = {}
                 
-                # CRITICAL: Ensure no detection starts - stop any existing detection first
-                if hasattr(self, 'detection_system') and self.detection_system:
+                # Get current status (default to 'EXIT' for first tap = ENTRY)
+                current_status = self.rfid_status_tracker.get(rfid, 'EXIT')
+                
+                if current_status == 'EXIT':
+                    # This tap is ENTRY
+                    self.rfid_status_tracker[rfid] = 'ENTRY'
+                    print(f"🎉 Event Mode active - processing ENTRY for {student_info.get('name', 'Unknown')}")
+                    
+                    # Add detailed activity log entry
+                    activity_msg = f"Student Entry (Event Mode): {student_info['name']} (ID: {student_info.get('student_id', rfid)}) - {current_time}"
+                    self.add_activity_log(activity_msg)
+                    print(f"📝 Activity log: {activity_msg}")
+                    
+                    # CRITICAL: Ensure no detection starts - stop any existing detection first
+                    if hasattr(self, 'detection_system') and self.detection_system:
+                        try:
+                            self.detection_system.stop_detection()
+                            print("🛑 Stopped any existing detection before Event Mode entry")
+                        except Exception as e:
+                            print(f"⚠️ Warning: Could not stop detection system: {e}")
+                    
+                    # Ensure detection_active is False
+                    self.detection_active = False
+                    self.uniform_detection_complete = False
+                    
+                    # Hide requirements section (no detection = no requirements needed)
                     try:
-                        self.detection_system.stop_detection()
-                        print("🛑 Stopped any existing detection before Event Mode entry")
+                        self.hide_requirements_section()
+                        print("✅ Requirements section hidden for Event Mode")
                     except Exception as e:
-                        print(f"⚠️ Warning: Could not stop detection system: {e}")
-                
-                # Ensure detection_active is False
-                self.detection_active = False
-                self.uniform_detection_complete = False
-                
-                # Hide requirements section (no detection = no requirements needed)
-                try:
-                    self.hide_requirements_section()
-                    print("✅ Requirements section hidden for Event Mode")
-                except Exception as e:
-                    print(f"⚠️ Warning: Could not hide requirements section: {e}")
-                
-                # Ensure RFID is in student_info
-                if not student_info.get('rfid'):
-                    student_info['rfid'] = rfid
-                
-                # Ensure student_info has proper data
-                student_info = self._ensure_student_number_from_firebase(student_info, rfid)
-                
-                # Record entry immediately (no detection needed)
-                self.save_permanent_student_activity_to_firebase(rfid, 'time_in', current_time, student_info, event_mode=True)
-                
-                # In Event Mode, SHOW student info on main screen (but no detection)
-                # Update main screen with student info for Event Mode entry
-                try:
-                    if self.main_screen_window and self.main_screen_window.winfo_exists():
-                        # Ensure event_mode flag is set in student_info so update_main_screen_with_permanent_student can use it
-                        student_info['event_mode'] = True
-                        # Use update_main_screen_with_permanent_student to show student info
-                        self.update_main_screen_with_permanent_student(student_info, 'time_in', current_time, rfid=rfid)
-                        print("✅ Main screen updated with student info (Event Mode)")
-                except Exception as e:
-                    print(f"⚠️ Warning: Could not update main screen with student info: {e}")
-                    import traceback
-                    traceback.print_exc()
+                        print(f"⚠️ Warning: Could not hide requirements section: {e}")
                     
-                # Keep guard camera feed running in background (standby mode for guard monitoring)
-                try:
-                    # Ensure guard camera feed is running (for guard monitoring, not detection)
-                    if not hasattr(self, 'guard_camera_cap') or self.guard_camera_cap is None:
-                        # If guard camera is not running, initialize it
-                        self.initialize_guard_camera_feed()
-                    print("✅ Guard camera feed maintained in standby mode")
-                except Exception as e:
-                    print(f"⚠️ Warning: Could not maintain guard camera feed: {e}")
-                
-                # Auto-open gate
-                self.open_gate()
-                if self.main_screen_window and self.main_screen_window.winfo_exists():
-                    self.update_main_screen_with_gate_status("OPEN", "APPROVED (EVENT MODE)")
-                
-                # Show success message
-                self.show_green_success_message("Entry Recorded (Event Mode)", 
-                                  f"Student: {student_info['name']}\n"
-                                  f"Course: {student_info['course']}\n"
-                                  f"Student ID: {student_info['student_id']}\n"
-                                  f"Permanent RFID: {rfid}\n"
-                                  f"Entry Time: {current_time}\n\n"
-                                  f"✅ Entry recorded (Event Mode)\n"
-                                  f"🚪 Gate opened automatically")
-                
-                # Add to recent entries with proper format
-                try:
-                    student_number = student_info.get('student_id') or student_info.get('student_number') or rfid
-                    person_data = {
-                        'id': student_number,
-                        'student_id': student_number,
-                        'name': student_info.get('name', f'Student {rfid}'),
-                        'type': 'student',
-                        'course': student_info.get('course', 'Unknown'),
-                        'gender': student_info.get('gender', 'Unknown'),
-                        'timestamp': current_time,
-                        'status': 'TIME-IN (EVENT MODE)',
-                        'action': 'ENTRY',  # CRITICAL: action must be 'ENTRY' to show in recent entries
-                        'event_mode': True,  # CRITICAL: Flag to bypass duplicate suppression
-                        'guard_id': self.current_guard_id or 'Unknown'
-                    }
-                    # Debug: Log what we're trying to add
-                    print(f"🔍 DEBUG: Attempting to add to recent entries:")
-                    print(f"   Name: {person_data['name']}")
-                    print(f"   ID: {person_data['id']}")
-                    print(f"   Action: {person_data['action']}")
-                    print(f"   Status: {person_data['status']}")
-                    print(f"   Event Mode: {person_data['event_mode']}")
-                    print(f"   Timestamp: {person_data['timestamp']}")
+                    # Ensure RFID is in student_info
+                    if not student_info.get('rfid'):
+                        student_info['rfid'] = rfid
                     
-                    # Explicitly call add_to_recent_entries to ensure it's logged
-                    self.add_to_recent_entries(person_data)
+                    # Ensure student_info has proper data
+                    student_info = self._ensure_student_number_from_firebase(student_info, rfid)
                     
-                    # Force UI update to ensure listbox shows the entry
+                    # Record entry immediately (no detection needed)
+                    self.save_permanent_student_activity_to_firebase(rfid, 'time_in', current_time, student_info, event_mode=True)
+                    
+                    # In Event Mode, SHOW student info on main screen (but no detection)
+                    # Update main screen with student info for Event Mode entry
                     try:
-                        if hasattr(self, 'recent_entries_listbox') and self.recent_entries_listbox:
-                            self.recent_entries_listbox.update_idletasks()
-                            self.root.update_idletasks()  # Force root window update
-                            print(f"✅ UI updated after adding to recent entries")
-                    except Exception as ui_e:
-                        print(f"⚠️ Warning: Could not update UI: {ui_e}")
+                        if self.main_screen_window and self.main_screen_window.winfo_exists():
+                            # Ensure event_mode flag is set in student_info
+                            student_info['event_mode'] = True
+                            # Use update_main_screen_with_permanent_student to show student info
+                            self.update_main_screen_with_permanent_student(student_info, 'time_in', current_time, rfid=rfid)
+                            print("✅ Main screen updated with student info (Event Mode ENTRY)")
+                    except Exception as e:
+                        print(f"⚠️ Warning: Could not update main screen with student info: {e}")
+                        import traceback
+                        traceback.print_exc()
+                        
+                    # Keep guard camera feed running in background (standby mode for guard monitoring)
+                    try:
+                        # Ensure guard camera feed is running (for guard monitoring, not detection)
+                        if not hasattr(self, 'guard_camera_cap') or self.guard_camera_cap is None:
+                            # If guard camera is not running, initialize it
+                            self.initialize_guard_camera_feed()
+                        print("✅ Guard camera feed maintained in standby mode")
+                    except Exception as e:
+                        print(f"⚠️ Warning: Could not maintain guard camera feed: {e}")
                     
-                    print(f"📝 Added to recent entries: {student_info.get('name')} - ENTRY (Event Mode)")
-                except Exception as e:
-                    print(f"⚠️ Warning: Could not add to recent entries: {e}")
-                    import traceback
-                    traceback.print_exc()
-                
-                print(f"✅ Event Mode entry complete - detection bypassed successfully")
-                return  # Exit early - no detection needed
+                    # Open gate and update gate status for event mode entry
+                    self.open_gate()
+                    if self.main_screen_window and self.main_screen_window.winfo_exists():
+                        self.update_main_screen_with_gate_status("UNLOCKED", "APPROVED (EVENT MODE)")
+                    
+                    # Show success message
+                    self.show_green_success_message("Entry Recorded (Event Mode)", 
+                                      f"Student: {student_info['name']}\n"
+                                      f"Course: {student_info['course']}\n"
+                                      f"Student ID: {student_info['student_id']}\n"
+                                      f"Permanent RFID: {rfid}\n"
+                                      f"Entry Time: {current_time}\n\n"
+                                      f"✅ Entry recorded (Event Mode)\n"
+                                      f"🚪 Gate opened automatically")
+                    
+                    # Don't add to recent entries here - update_main_screen_with_permanent_student will add it
+                    # This prevents duplicate entries in the activity log
+                    print(f"📝 Entry will be added to recent entries by update_main_screen_with_permanent_student")
+                    
+                    print(f"✅ Event Mode ENTRY complete - detection bypassed successfully")
+                    return  # Exit early - no detection needed
+                else:
+                    # This tap is EXIT
+                    self.rfid_status_tracker[rfid] = 'EXIT'
+                    print(f"🎉 Event Mode active - processing EXIT for {student_info.get('name', 'Unknown')}")
+                    
+                    # Add detailed activity log entry
+                    activity_msg = f"Student Exit (Event Mode): {student_info['name']} (ID: {student_info.get('student_id', rfid)}) - {current_time}"
+                    self.add_activity_log(activity_msg)
+                    print(f"📝 Activity log: {activity_msg}")
+                    
+                    # CRITICAL: Ensure no detection starts - stop any existing detection first
+                    if hasattr(self, 'detection_system') and self.detection_system:
+                        try:
+                            self.detection_system.stop_detection()
+                            print("🛑 Stopped any existing detection before Event Mode exit")
+                        except Exception as e:
+                            print(f"⚠️ Warning: Could not stop detection system: {e}")
+                    
+                    # Ensure detection_active is False
+                    self.detection_active = False
+                    self.uniform_detection_complete = False
+                    
+                    # Hide requirements section
+                    try:
+                        self.hide_requirements_section()
+                        print("✅ Requirements section hidden for Event Mode")
+                    except Exception as e:
+                        print(f"⚠️ Warning: Could not hide requirements section: {e}")
+                    
+                    # Ensure RFID is in student_info
+                    if not student_info.get('rfid'):
+                        student_info['rfid'] = rfid
+                    
+                    # Ensure student_info has proper data
+                    student_info = self._ensure_student_number_from_firebase(student_info, rfid)
+                    
+                    # Record exit immediately (no detection needed)
+                    self.save_permanent_student_activity_to_firebase(rfid, 'time_out', current_time, student_info, event_mode=True)
+                    
+                    # Update main screen with student info for Event Mode exit
+                    try:
+                        if self.main_screen_window and self.main_screen_window.winfo_exists():
+                            # Ensure event_mode flag is set in student_info
+                            student_info['event_mode'] = True
+                            # Use update_main_screen_with_permanent_student to show student info
+                            self.update_main_screen_with_permanent_student(student_info, 'time_out', current_time, rfid=rfid)
+                            print("✅ Main screen updated with student info (Event Mode EXIT)")
+                    except Exception as e:
+                        print(f"⚠️ Warning: Could not update main screen with student info: {e}")
+                        import traceback
+                        traceback.print_exc()
+                    
+                    # Keep guard camera feed running
+                    try:
+                        if not hasattr(self, 'guard_camera_cap') or self.guard_camera_cap is None:
+                            self.initialize_guard_camera_feed()
+                        print("✅ Guard camera feed maintained in standby mode")
+                    except Exception as e:
+                        print(f"⚠️ Warning: Could not maintain guard camera feed: {e}")
+                    
+                    # Open gate and update gate status for event mode exit (keep open for guard control)
+                    self.open_gate()
+                    if self.main_screen_window and self.main_screen_window.winfo_exists():
+                        self.update_main_screen_with_gate_status("UNLOCKED", "EVENT MODE EXIT")
+                    
+                    # Show success message
+                    self.show_green_success_message("Exit Recorded (Event Mode)", 
+                                      f"Student: {student_info['name']}\n"
+                                      f"Course: {student_info['course']}\n"
+                                      f"Student ID: {student_info['student_id']}\n"
+                                      f"Permanent RFID: {rfid}\n"
+                                      f"Exit Time: {current_time}\n\n"
+                                      f"✅ Exit recorded (Event Mode)\n"
+                                      f"🚪 Gate opened automatically")
+                    
+                    # Don't add to recent entries here - update_main_screen_with_permanent_student will add it
+                    # This prevents duplicate entries in the activity log
+                    print(f"📝 Exit will be added to recent entries by update_main_screen_with_permanent_student")
+                    
+                    print(f"✅ Event Mode EXIT complete - detection bypassed successfully")
+                    return  # Exit early - no detection needed
             
             # SAFETY CHECK: Prevent conflicts if detection is already running
             if getattr(self, 'detection_active', False):
@@ -12865,14 +13035,21 @@ class GuardMainControl:
                     print(f"⏱️ 15-second uniform detection timer started")
                     
                     print(f"🎥 External detection streaming to UI using model: {model_path}")
-                    # Stream frames into the UI live feed
+                    # Stop display camera so detection camera feed is shown
+                    try:
+                        self.stop_display_camera()
+                        print("🛑 Stopped display camera to show detection camera feed")
+                    except Exception as e:
+                        print(f"⚠️ Failed to stop display camera: {e}")
+                    
+                    # Stream frames into the UI live feed with frame callback to show annotated frames
                     try:
                         camera_mod.run_detection_stream(
                             model_path,
-                            frame_callback=None,
+                            frame_callback=self.update_camera_feed,  # Pass frame callback to show annotated frames
                             detected_callback=self.update_detected_classes_list,
                             stop_event=self.external_detection_stop_event,
-                            conf=0.35,
+                            conf=0.7,  # Higher threshold to reduce false positives
                         )
                     except Exception as stream_error:
                         print(f"❌ Error in detection stream: {stream_error}")
@@ -12892,8 +13069,11 @@ class GuardMainControl:
                     self.uniform_detection_complete = False
                     # Keep current_student_info_for_timer and current_rfid_for_timer until timeout completes
                     
-                    # After it exits, keep UI in standby view
+                    # After it exits, restart display camera and guard camera
                     try:
+                        # Restart display camera for plain feed
+                        self.start_display_camera()
+                        print("🔄 Restarted display camera after detection stopped")
                         self.initialize_guard_camera_feed()
                         # Keep requirements section visible - only hide when gate control button is clicked
                         # Don't hide when detection stops - requirements stay visible until guard clicks a button
@@ -13007,6 +13187,11 @@ class GuardMainControl:
             # Update main screen - pass RFID explicitly to ensure Student Number can be fetched
             if self.main_screen_window and self.main_screen_window.winfo_exists():
                 self.update_main_screen_with_permanent_student(student_info, 'time_out', current_time, rfid=rfid)
+            
+            # Open gate and update gate status for student exit (keep open for guard control)
+            self.open_gate()
+            if self.main_screen_window and self.main_screen_window.winfo_exists():
+                self.update_main_screen_with_gate_status("UNLOCKED", "STUDENT EXIT")
             
             # Entry logging already done above (line 12505-12523)
             # Show success message
@@ -13195,12 +13380,12 @@ class GuardMainControl:
             # Set status based on activity type and event mode
             if activity_type == 'time_in':
                 if is_event_mode:
-                    status = 'TIME-IN (EVENT MODE)'
+                    status = 'ENTRY (EVENT MODE)'  # Changed from TIME-IN (EVENT MODE)
                 else:
                     status = 'TIME-IN'
             else:  # time_out
                 if is_event_mode:
-                    status = 'TIME-OUT (EVENT MODE)'
+                    status = 'EXIT (EVENT MODE)'  # Changed from TIME-OUT (EVENT MODE)
                 else:
                     status = 'TIME-OUT'
             
@@ -13214,6 +13399,12 @@ class GuardMainControl:
                     display_id = 'Student Number Not Found'
                     print(f"⚠️ WARNING: Using 'Student Number Not Found' - could not retrieve Student Number from Firebase")
             
+            # Set action based on activity type
+            if activity_type == 'time_in':
+                action = 'ENTRY'
+            else:  # time_out
+                action = 'EXIT'
+            
             person_info = {
                 'id': display_id,  # Use Student Number as ID (never RFID)
                 'student_id': display_id,  # Student Number from Firebase
@@ -13224,7 +13415,8 @@ class GuardMainControl:
                 'course': course_val,  # Course with whitespace stripped
                 'gender': student_info.get('gender', 'Unknown Gender'),
                 'timestamp': timestamp,
-                'status': status,  # Set based on activity type and event mode
+                'status': status,  # Set based on activity type and event mode (ENTRY/EXIT (EVENT MODE))
+                'action': action,  # Set action explicitly (ENTRY or EXIT)
                 'event_mode': is_event_mode,  # Flag to indicate event mode
                 # Note: 'guard_id' removed - not displayed anymore
                 # NOTE: Gmail is NOT included for privacy
@@ -13544,13 +13736,10 @@ class GuardMainControl:
                             self.incomplete_student_info_for_approve = None
                             print(f"✅ Cleared incomplete student info for APPROVE")
                             
-                            # Open gate and show success (entry already saved above)
+                            # Open gate and update gate status (entry already saved above)
                             self.open_gate()
-                            
-                            # Update main screen (already updated above, but ensure gate status is shown)
                             if self.main_screen_window and self.main_screen_window.winfo_exists():
-                                # Don't overwrite entry status - it's already set by update_main_screen_with_permanent_student
-                                pass
+                                self.update_main_screen_with_gate_status("UNLOCKED", "APPROVED (WITH VIOLATION)")
                             
                             # Show success message
                             self.show_green_success_message("Entry Approved (With Violation)", 
@@ -13598,7 +13787,7 @@ class GuardMainControl:
             
             # Update main screen
             if self.main_screen_window and self.main_screen_window.winfo_exists():
-                self.update_main_screen_with_gate_status("CLOSED", "DENIED")
+                self.update_main_screen_with_gate_status("LOCKED", "DENIED")
             
             # Show warning message
             self.show_red_warning_message("Gate Denied", 
@@ -13617,6 +13806,24 @@ class GuardMainControl:
         try:
             if not self.main_screen_window or not self.main_screen_window.winfo_exists():
                 return
+            
+            # Update gate status label in guard UI
+            if hasattr(self, 'gate_status_label') and self.gate_status_label:
+                try:
+                    if gate_status == "OPEN" or gate_status == "UNLOCKED":
+                        self.gate_status_label.config(text="🔓 Gate: Unlocked", fg='#10b981')  # Green
+                    elif gate_status == "CLOSED" or gate_status == "CLOSE" or gate_status == "LOCKED":
+                        self.gate_status_label.config(text="🔒 Gate: Locked", fg='#dc2626')  # Red
+                    elif gate_status == "ENTRY":
+                        self.gate_status_label.config(text="🔓 Gate: Unlocked", fg='#10b981')  # Green (Entry = Unlocked)
+                    elif gate_status == "EXIT":
+                        self.gate_status_label.config(text="🔓 Gate: Unlocked", fg='#10b981')  # Green (Exit = Unlocked for guard control)
+                    elif gate_status == "HOLD":
+                        self.gate_status_label.config(text="⏸️ Gate: Hold", fg='#f59e0b')  # Orange
+                    else:
+                        self.gate_status_label.config(text="🔒 Gate: Locked", fg='#dc2626')  # Red (default)
+                except Exception as e:
+                    print(f"⚠️ Warning: Could not update gate status label: {e}")
             
             print(f"📺 Main screen updated - Gate: {gate_status}, Decision: {decision}")
             
@@ -15356,6 +15563,10 @@ class GuardMainControl:
                 # Check if uniform already complete
                 if self.uniform_detection_complete:
                     print(f"✅ Uniform detection completed early - timer stopped")
+                    # Stop detection stream to remove bounding boxes
+                    if hasattr(self, 'external_detection_stop_event') and self.external_detection_stop_event:
+                        self.external_detection_stop_event.set()
+                        print("🛑 Detection stream stopped - bounding boxes will disappear")
                     break
                 
                 # Check if detection stream has stopped
@@ -15370,6 +15581,10 @@ class GuardMainControl:
                 # If 15 seconds elapsed and uniform not complete
                 if elapsed >= self.uniform_detection_timer_duration:
                     print(f"⏱️ 15-second timer expired - uniform incomplete")
+                    # Stop detection stream to remove bounding boxes
+                    if hasattr(self, 'external_detection_stop_event') and self.external_detection_stop_event:
+                        self.external_detection_stop_event.set()
+                        print("🛑 Detection stream stopped - bounding boxes will disappear")
                     # Handle incomplete uniform timeout
                     if self.current_student_info_for_timer:
                         self._handle_incomplete_uniform_timeout(self.current_student_info_for_timer)
@@ -15742,12 +15957,7 @@ class GuardMainControl:
             # Record complete uniform entry (this will update main screen with correct ID)
             self.record_complete_uniform_entry(rfid, student_info)
             
-            # Open gate
-            self.open_gate()
-            
-            # Update gate status
-            self.gate_status_label.config(text="🔓 Gate: Unlocked", fg='#10b981')
-            
+            # Gate is already opened in record_complete_uniform_entry, just ensure status is updated
             # NOTE: Main screen is already updated by record_complete_uniform_entry()
             # No need to update again here - this was causing duplicate/incorrect ID display
             
@@ -16043,7 +16253,7 @@ class GuardMainControl:
             
             # Update main screen
             if self.main_screen_window and self.main_screen_window.winfo_exists():
-                self.update_main_screen_with_gate_status("OPEN", "APPROVED")
+                self.update_main_screen_with_gate_status("UNLOCKED", "APPROVED")
             
             # Show success message
             self.show_green_success_message("Uniform Approved", 
@@ -18214,22 +18424,24 @@ class GuardMainControl:
                         status_color = '#10b981'  # Green
                         print(f"✅ Temporary RFID detected - showing ENTRY (default, detection skipped)")
                 elif is_event_mode:
-                    # Event Mode: Use status from person_info (should be "TIME-IN (EVENT MODE)" or "TIME-OUT (EVENT MODE)")
+                    # Event Mode: Use status from person_info (should be "ENTRY (EVENT MODE)" or "EXIT (EVENT MODE)")
                     status_from_info = person_info.get('status', 'ENTRY')
-                    if 'EVENT MODE' in status_from_info:
-                        # Extract just the action part for display
-                        if 'TIME-IN' in status_from_info:
-                            status_text = "ENTRY"
-                            status_color = '#10b981'  # Green
-                        elif 'TIME-OUT' in status_from_info:
-                            status_text = "EXIT"
-                            status_color = '#ef4444'  # Red
-                        else:
-                            status_text = "ENTRY"
-                            status_color = '#10b981'  # Green
-                    else:
+                    action_from_info = person_info.get('action', 'ENTRY')
+                    
+                    # Check for EXIT first (in status or action)
+                    if 'EXIT' in status_from_info.upper() or action_from_info == 'EXIT' or 'TIME-OUT' in status_from_info.upper():
+                        status_text = "EXIT"
+                        status_color = '#ef4444'  # Red
+                        print(f"✅ Event Mode: Showing EXIT status")
+                    elif 'ENTRY' in status_from_info.upper() or action_from_info == 'ENTRY' or 'TIME-IN' in status_from_info.upper():
                         status_text = "ENTRY"
                         status_color = '#10b981'  # Green
+                        print(f"✅ Event Mode: Showing ENTRY status")
+                    else:
+                        # Default to ENTRY if unclear
+                        status_text = "ENTRY"
+                        status_color = '#10b981'  # Green
+                        print(f"⚠️ Event Mode: Status unclear, defaulting to ENTRY")
                 else:
                     # Normal mode: Check if detection is active and uniform is not complete
                     detection_active = getattr(self, 'detection_active', False)
@@ -18577,7 +18789,16 @@ class GuardMainControl:
                         else:
                             print(f"⏭️ Skipping activity log entry for TIME-IN (complete uniform entry) - will be logged in record_complete_uniform_entry")
                     else:
-                        self.add_to_recent_entries(person_info)
+                        # Only add to recent entries if not already added by the handler function
+                        # For visitors, handle_visitor_timein/timeout don't call add_to_recent_entries anymore
+                        # So we need to add it here
+                        if person_info.get('type', '').lower() == 'visitor':
+                            # For visitors, add to recent entries here (handlers no longer do it)
+                            self.add_to_recent_entries(person_info)
+                        else:
+                            # For students/teachers, handlers may have already added it, but add here too for safety
+                            # The duplicate suppression logic will prevent actual duplicates
+                            self.add_to_recent_entries(person_info)
             
             # Schedule clearing main screen after 10 seconds (10000 milliseconds)
             # CRITICAL: Don't schedule if status is COMPLETE UNIFORM - timer will be scheduled in record_complete_uniform_entry
@@ -18636,7 +18857,7 @@ class GuardMainControl:
             print(f"⚠️ Error scheduling main screen clear: {e}")
     
     def _clear_main_screen_after_delay(self):
-        """Clear the main screen person display and return to standby"""
+        """Clear main screen and return to standby mode - also closes gate"""
         try:
             print(f"🔍 ========== _clear_main_screen_after_delay() CALLED ==========")
             print(f"🔍 Timer ID: {getattr(self, 'main_screen_clear_timer', 'None')}")

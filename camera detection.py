@@ -208,7 +208,14 @@ def run_detection(model_path: str):
     cv2.destroyAllWindows()
 
 
-def run_detection_stream(model_path: str, frame_callback, stop_event=None, conf: float = 0.35, detected_callback=None):
+def center_inside_roi(box, roi):
+    """Return True if the center of the box is inside the ROI"""
+    x1, y1, x2, y2 = map(int, box)
+    cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+    rx1, ry1, rx2, ry2 = roi
+    return rx1 <= cx <= rx2 and ry1 <= cy <= ry2
+
+def run_detection_stream(model_path: str, frame_callback, stop_event=None, conf: float = 0.7, detected_callback=None):
     """Run detection and stream annotated frames via callback, without creating a window.
     - frame_callback(frame_bgr): called for each annotated frame
     - detected_callback(list_of_dicts|list_of_str): optional; called each processed frame with
@@ -231,6 +238,11 @@ def run_detection_stream(model_path: str, frame_callback, stop_event=None, conf:
         print("❌ Cannot open camera.")
         return
 
+    # ROI configuration - will be calculated as centered in frame
+    ROI_ENABLED = True
+    ROI_WIDTH = 130  # Width of ROI zone (tighter)
+    ROI_HEIGHT = 250  # Height of ROI zone (tighter)
+
     try:
         while True:
             if stop_event is not None and getattr(stop_event, 'is_set', lambda: False)():
@@ -246,7 +258,35 @@ def run_detection_stream(model_path: str, frame_callback, stop_event=None, conf:
             except Exception:
                 results = None
 
-            annotated = frame
+            annotated = frame.copy()
+            
+            # Draw ROI zone rectangle if enabled (centered in frame)
+            if ROI_ENABLED:
+                frame_h, frame_w = annotated.shape[:2]
+                
+                # Calculate centered ROI zone
+                roi_left = (frame_w - ROI_WIDTH) // 2
+                roi_top = (frame_h - ROI_HEIGHT) // 2
+                roi_right = roi_left + ROI_WIDTH
+                roi_bottom = roi_top + ROI_HEIGHT
+                
+                # Ensure ROI coordinates are within frame bounds
+                roi_left = max(0, min(roi_left, frame_w - 1))
+                roi_top = max(0, min(roi_top, frame_h - 1))
+                roi_right = max(roi_left + 1, min(roi_right, frame_w - 1))
+                roi_bottom = max(roi_top + 1, min(roi_bottom, frame_h - 1))
+                
+                # Store ROI for bounding box checking
+                ROI = (roi_left, roi_top, roi_right, roi_bottom)
+                
+                # Draw ROI zone rectangle with yellow border (thicker line for visibility)
+                cv2.rectangle(annotated, (roi_left, roi_top), (roi_right, roi_bottom), (255, 255, 0), 3)
+                
+                # Draw label above ROI zone (ensure it's visible)
+                label_y = max(25, roi_top - 5)  # Ensure label is at least 25 pixels from top
+                cv2.putText(annotated, "RFID Zone", (roi_left, label_y),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2)
+            
             detected_list = []
             try:
                 if results and len(results) > 0 and hasattr(results[0], "boxes") and results[0].boxes is not None:
@@ -257,20 +297,39 @@ def run_detection_stream(model_path: str, frame_callback, stop_event=None, conf:
                         if bconf < conf:
                             continue
                         x1, y1, x2, y2 = box.xyxy[0].cpu().numpy()
+                        x1, y1, x2, y2 = int(x1), int(y1), int(x2), int(y2)
                         cls = int(box.cls[0].cpu().numpy())
                         name = names.get(cls, f"class_{cls}")
-                        detected_list.append({"class_name": name, "confidence": bconf, "class_id": cls})
-                        cv2.rectangle(annotated, (int(x1), int(y1)), (int(x2), int(y2)), (0, 255, 0), 2)
-                        cv2.putText(annotated, f"{name}", (int(x1), int(y1) - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+                        
+                        # Check if inside ROI to determine if it should be counted
+                        if ROI_ENABLED:
+                            inside_roi = center_inside_roi((x1, y1, x2, y2), ROI)
+                            if inside_roi:
+                                # Only add to detected_list if inside ROI (for checklist)
+                                detected_list.append({"class_name": name, "confidence": bconf, "class_id": cls})
+                            # Don't add to detected_list if outside ROI (won't count in checklist)
+                        else:
+                            # ROI disabled - add all to list
+                            detected_list.append({"class_name": name, "confidence": bconf, "class_id": cls})
+                        
+                        # NOTE: Bounding boxes are NOT drawn - detection still works for checklist
             except Exception:
                 detected_list = []
 
             try:
-                frame_callback(annotated)
-            except Exception:
-                pass
+                if frame_callback is not None:
+                    frame_callback(annotated)
+                else:
+                    # Debug: Print if frame_callback is None
+                    import random
+                    if random.random() < 0.01:  # Print 1% of the time
+                        print("⚠️ frame_callback is None - annotated frames not being sent to UI")
+            except Exception as e:
+                print(f"⚠️ Error in frame_callback: {e}")
+                import traceback
+                traceback.print_exc()
 
-            # Send detected classes to optional callback
+            # Send detected classes to optional callback (only items inside ROI)
             try:
                 if detected_callback is not None:
                     detected_callback(detected_list)

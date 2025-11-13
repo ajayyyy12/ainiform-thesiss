@@ -216,10 +216,33 @@ class UniformDetectionService:
             self._model_path = model_path
         except Exception:
             pass
+        
+        # ROI (Region of Interest) configuration for uniform detection
+        # Format: (left, top, right, bottom) - coordinates in original frame
+        self.roi = (300, 110, 460, 420)  # Default ROI matching rfid_detection_test.py
+        self.roi_enabled = True  # Enable/disable ROI filtering
 
         print(f"✅ Detection service initialized with model: {model_path}")
         print(f"✅ BSCPE tracker created by default: {self.bscpe_tracker is not None}")
         print(f"✅ BSCPE tracker phase: {self.bscpe_tracker.sequential_phase}")
+        print(f"✅ ROI configured: {self.roi}")
+
+    def center_inside_roi(self, box, roi):
+        """Return True if the center of the box is inside the ROI"""
+        x1, y1, x2, y2 = map(int, box)
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        rx1, ry1, rx2, ry2 = roi
+        return rx1 <= cx <= rx2 and ry1 <= cy <= ry2
+    
+    def set_roi(self, left, top, right, bottom):
+        """Configure ROI coordinates (left, top, right, bottom)"""
+        self.roi = (left, top, right, bottom)
+        print(f"✅ ROI updated to: {self.roi}")
+    
+    def enable_roi(self, enabled=True):
+        """Enable or disable ROI filtering"""
+        self.roi_enabled = enabled
+        print(f"✅ ROI filtering {'enabled' if enabled else 'disabled'}")
 
     def preload_models(self, model_paths):
         """Preload and warm-up a set of models asynchronously to reduce first-use latency."""
@@ -612,6 +635,7 @@ class UniformDetectionService:
             return None, []
 
         # Resize frame for faster inference
+        scale = 1.0
         try:
             h, w = frame.shape[:2]
             target_w = 640
@@ -624,10 +648,22 @@ class UniformDetectionService:
         except Exception:
             resized = frame
 
+        # Scale ROI coordinates to match resized frame
+        if self.roi_enabled:
+            roi_left, roi_top, roi_right, roi_bottom = self.roi
+            scaled_roi = (
+                int(roi_left * scale),
+                int(roi_top * scale),
+                int(roi_right * scale),
+                int(roi_bottom * scale)
+            )
+        else:
+            scaled_roi = None
+
         # Perform detection on resized frame
         results = self.model(resized, conf=self.conf_threshold)
         
-        # Get detected classes
+        # Get detected classes - only include items inside ROI
         detected_classes = []
         if results and len(results) > 0 and hasattr(results[0], 'boxes') and results[0].boxes is not None:
             boxes = results[0].boxes
@@ -635,15 +671,49 @@ class UniformDetectionService:
                 conf = box.conf[0].cpu().numpy()
                 cls = int(box.cls[0].cpu().numpy())
                 if conf >= self.conf_threshold:
-                    class_name = results[0].names.get(cls, f"class_{cls}")
-                    detected_classes.append({
-                        'class_name': class_name,
-                        'confidence': float(conf),
-                        'class_id': cls
-                    })
+                    # Get box coordinates
+                    x1, y1, x2, y2 = box.xyxy[0].cpu().numpy()
+                    
+                    # Check if inside ROI (only if ROI is enabled)
+                    inside_roi = True
+                    if self.roi_enabled and scaled_roi:
+                        inside_roi = self.center_inside_roi((x1, y1, x2, y2), scaled_roi)
+                    
+                    # Only add to detected_classes if inside ROI
+                    if inside_roi:
+                        class_name = results[0].names.get(cls, f"class_{cls}")
+                        detected_classes.append({
+                            'class_name': class_name,
+                            'confidence': float(conf),
+                            'class_id': cls
+                        })
         
         # Create clean annotated frame with only bounding boxes and class names
         annotated_frame = resized.copy()
+        
+        # Draw ROI zone rectangle if enabled (draw before bounding boxes so it's always visible)
+        if self.roi_enabled and scaled_roi:
+            roi_left, roi_top, roi_right, roi_bottom = scaled_roi
+            # Ensure ROI coordinates are within frame bounds
+            frame_h, frame_w = annotated_frame.shape[:2]
+            roi_left = max(0, min(roi_left, frame_w - 1))
+            roi_top = max(0, min(roi_top, frame_h - 1))
+            roi_right = max(roi_left + 1, min(roi_right, frame_w - 1))
+            roi_bottom = max(roi_top + 1, min(roi_bottom, frame_h - 1))
+            
+            # Draw ROI zone rectangle with yellow border (thicker line for visibility)
+            cv2.rectangle(annotated_frame, (roi_left, roi_top), (roi_right, roi_bottom), (255, 255, 0), 3)
+            
+            # Draw label above ROI zone (ensure it's visible)
+            label_y = max(25, roi_top - 5)  # Ensure label is at least 25 pixels from top
+            cv2.putText(annotated_frame, "RFID Zone", (roi_left, label_y),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2)
+            
+            # Debug output (print occasionally)
+            import random
+            if random.random() < 0.01:  # Print 1% of the time
+                print(f"🎯 ROI drawn: ({roi_left}, {roi_top}) to ({roi_right}, {roi_bottom}) on frame {frame_w}x{frame_h}")
+        
         if results and len(results) > 0 and hasattr(results[0], 'boxes') and results[0].boxes is not None:
             boxes = results[0].boxes
             for box in boxes:
@@ -657,18 +727,16 @@ class UniformDetectionService:
                     cls = int(box.cls[0].cpu().numpy())
                     class_name = results[0].names.get(cls, f"class_{cls}")
                     
-                    # Draw bounding box
-                    cv2.rectangle(annotated_frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
-                    
-                    # Draw class name above the box
-                    cv2.putText(annotated_frame, class_name, (x1, y1 - 10), 
-                               cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+                    # Check if inside ROI (for detection counting, but don't draw bounding boxes)
+                    # Detection still works - items inside ROI are added to detected_classes list
+                    # NOTE: Bounding boxes are NOT drawn - detection still works for checklist
         
         # Add detected classes display in top left corner (always visible)
         annotated_frame = self._add_detected_classes_display(annotated_frame, detected_classes)
         
-        # BSCPE overlay disabled - showing requirements in UI panel instead
-        # No overlay added to keep camera feed clean
+        # Add BSCPE overlay if active
+        if self.bscpe_tracker:
+            annotated_frame = self._add_bscpe_overlay(annotated_frame, detected_classes)
         
         return annotated_frame, detected_classes
     
