@@ -1,4 +1,4 @@
-                                                                                                                                                                                                                    # guard_ui_2.py
+                                                                                                                                                                                                              # guard_ui_2.py
 # Simplified and robust Guard Control Center
 
 import time
@@ -692,13 +692,16 @@ class DetectionSystem:
                         # Directly update camera feed with annotated frame (includes ROI zone and bounding boxes)
                         if annotated_frame is not None:
                             try:
+                                # Apply horizontal mirror flip (like a physical mirror)
+                                mirrored_frame = cv2.flip(annotated_frame, 1)
+                                
                                 # Debug: Print frame info
                                 if frame_count % 30 == 0:
                                     roi_enabled = False
                                     if hasattr(self, 'detection_service') and self.detection_service:
                                         roi_enabled = getattr(self.detection_service, 'roi_enabled', False)
-                                    print(f"📹 Updating camera feed with detection frame: shape={annotated_frame.shape}, ROI enabled={roi_enabled}")
-                                self.main_ui.update_camera_feed(annotated_frame)
+                                    print(f"📹 Updating camera feed with detection frame: shape={mirrored_frame.shape}, ROI enabled={roi_enabled}")
+                                self.main_ui.update_camera_feed(mirrored_frame)
                             except Exception as e:
                                 print(f"⚠️ Failed to update camera feed with detection frame: {e}")
                                 import traceback
@@ -787,8 +790,7 @@ class GuardMainControl:
                 'closed shoes',
                 'blazer',
                 'white long sleeve',
-                'rtw pants',
-                'rtw skirt',
+                'rtw pants/rtw skirt',
             ],
             'BSCPE_MALE': [
                 'black shoes',
@@ -929,6 +931,7 @@ class GuardMainControl:
         self.arduino_connected = False
         self.arduino_serial = None
         self.cleanup_done = False
+        self.current_gate_direction = None  # Track current gate direction: "entry" or "exit"
         
         # Visitor RFID management
         self.visitor_rfid_registry = {}  # RFID -> visitor_info
@@ -964,6 +967,9 @@ class GuardMainControl:
         
         # Event Mode state (bypasses uniform detection)
         self.event_mode_active = False
+        
+        # Wednesday mode state (manual override for Wednesday features)
+        self.wednesday_mode_enabled = False
         
         # Activity logs
         self.activity_logs = []
@@ -2021,49 +2027,72 @@ class GuardMainControl:
 # Camera method removed - will be replaced with user's detection file
 
     def update_camera_feed(self, frame):
-        """Update camera feed with video frame - used by display camera"""
+        """Update camera feed with video frame - used by display camera
+        Updates both guard UI camera label and main screen camera label if they exist"""
         try:
-            if hasattr(self, 'camera_label') and self.camera_label and self.root.winfo_exists():
-                # Get the camera label dimensions
-                label_width = self.camera_label.winfo_width()
-                label_height = self.camera_label.winfo_height()
-                
-                # If label dimensions are not available yet, use default
-                if label_width <= 1 or label_height <= 1:
-                    label_width = 400
-                    label_height = 300
-                
-                # Calculate aspect ratio preserving resize
-                frame_height, frame_width = frame.shape[:2]
-                aspect_ratio = frame_width / frame_height
-                
-                # Calculate new dimensions that fit within the label
-                if label_width / label_height > aspect_ratio:
-                    # Label is wider than needed, fit to height
-                    new_height = label_height - 20  # Leave some padding
-                    new_width = int(new_height * aspect_ratio)
-                else:
-                    # Label is taller than needed, fit to width
-                    new_width = label_width - 20  # Leave some padding
-                    new_height = int(new_width / aspect_ratio)
-                
-                # Ensure minimum size
-                new_width = max(new_width, 200)
-                new_height = max(new_height, 150)
-                
-                # Resize frame to fit camera label properly
-                frame_resized = cv2.resize(frame, (new_width, new_height))
-                
-                # Convert BGR to RGB for Tkinter
-                frame_rgb = cv2.cvtColor(frame_resized, cv2.COLOR_BGR2RGB)
-                
-                # Convert to PhotoImage
-                from PIL import Image, ImageTk
-                pil_image = Image.fromarray(frame_rgb)
-                photo = ImageTk.PhotoImage(pil_image)
-                
-                # Update camera label in main thread
-                self.root.after(0, self._update_camera_label_with_frame, photo)
+            # Helper function to update a camera label
+            def update_label(label, label_name):
+                try:
+                    if label and (hasattr(self, 'root') and self.root.winfo_exists() or 
+                                 hasattr(self, 'main_screen_window') and self.main_screen_window and self.main_screen_window.winfo_exists()):
+                        # Get the camera label dimensions
+                        label_width = label.winfo_width()
+                        label_height = label.winfo_height()
+                        
+                        # If label dimensions are not available yet, use default
+                        if label_width <= 1 or label_height <= 1:
+                            label_width = 400
+                            label_height = 300
+                        
+                        # Calculate aspect ratio preserving resize
+                        frame_height, frame_width = frame.shape[:2]
+                        aspect_ratio = frame_width / frame_height
+                        
+                        # Calculate new dimensions that fit within the label
+                        if label_width / label_height > aspect_ratio:
+                            # Label is wider than needed, fit to height
+                            new_height = label_height - 20  # Leave some padding
+                            new_width = int(new_height * aspect_ratio)
+                        else:
+                            # Label is taller than needed, fit to width
+                            new_width = label_width - 20  # Leave some padding
+                            new_height = int(new_width / aspect_ratio)
+                        
+                        # Ensure minimum size
+                        new_width = max(new_width, 200)
+                        new_height = max(new_height, 150)
+                        
+                        # Resize frame to fit camera label properly
+                        frame_resized = cv2.resize(frame, (new_width, new_height))
+                        
+                        # Convert BGR to RGB for Tkinter
+                        frame_rgb = cv2.cvtColor(frame_resized, cv2.COLOR_BGR2RGB)
+                        
+                        # Convert to PhotoImage
+                        from PIL import Image, ImageTk
+                        pil_image = Image.fromarray(frame_rgb)
+                        photo = ImageTk.PhotoImage(pil_image)
+                        
+                        # Update camera label in main thread
+                        # Use a closure to capture the variables correctly
+                        def update_with_closure(p, l, n):
+                            return lambda: self._update_camera_label_with_frame(p, l, n)
+                        
+                        if hasattr(self, 'root'):
+                            self.root.after(0, update_with_closure(photo, label, label_name))
+                        else:
+                            self._update_camera_label_with_frame(photo, label, label_name)
+                except Exception as e:
+                    print(f"ERROR: Failed to update {label_name}: {e}")
+            
+            # Update guard UI camera label if it exists
+            if hasattr(self, 'camera_label') and self.camera_label:
+                update_label(self.camera_label, "guard UI camera")
+            
+            # Update main screen camera label if it exists
+            if hasattr(self, 'main_screen_camera_label') and self.main_screen_camera_label:
+                if hasattr(self, 'main_screen_window') and self.main_screen_window and self.main_screen_window.winfo_exists():
+                    update_label(self.main_screen_camera_label, "main screen camera")
                 
         except Exception as e:
             print(f"ERROR: Failed to update camera feed: {e}")
@@ -2150,21 +2179,26 @@ class GuardMainControl:
             print(f"ERROR: Failed to add BSCPE guard overlay: {e}")
             return frame
 
-    def _update_camera_label_with_frame(self, photo):
-        """Update camera label with frame in main thread"""
+    def _update_camera_label_with_frame(self, photo, label=None, label_name=""):
+        """Update camera label with frame in main thread
+        Can update either guard UI camera label or main screen camera label"""
         try:
-            if hasattr(self, 'camera_label') and self.camera_label:
-                self.camera_label.config(
+            # Use provided label or default to guard UI camera label
+            target_label = label
+            if target_label is None:
+                target_label = getattr(self, 'camera_label', None)
+            
+            if target_label:
+                target_label.config(
                     image=photo,
                     text="",  # Remove text when showing image
                     # Remove fixed width/height to allow proper scaling
                     relief="sunken",
                     bd=2
                 )
-                self.camera_label.image = photo  # Keep a reference
-                print("📹 Camera frame updated successfully")
+                target_label.image = photo  # Keep a reference
         except Exception as e:
-            print(f"ERROR: Failed to update camera label with frame: {e}")
+            print(f"ERROR: Failed to update camera label {label_name}: {e}")
             import traceback
             traceback.print_exc()
 
@@ -2775,6 +2809,9 @@ class GuardMainControl:
                         # Guard camera is active - show plain monitoring feed
                         display_frame = frame.copy()
                         
+                        # Apply horizontal mirror flip (like a physical mirror)
+                        display_frame = cv2.flip(display_frame, 1)
+                        
                         # Always show guard monitoring status in UI
                         font = cv2.FONT_HERSHEY_SIMPLEX
                         cv2.putText(display_frame, "GUARD MONITORING", (10, 30), font, 0.8, (0, 255, 255), 2)
@@ -2914,18 +2951,24 @@ class GuardMainControl:
                         # Display camera is active - show plain monitoring feed with ROI zone
                         # Draw ROI zone on frame so students know where to stand
                         display_frame = frame.copy()
+                        
+                        # Apply horizontal mirror flip (like a physical mirror)
+                        display_frame = cv2.flip(display_frame, 1)
+                        
                         frame_h, frame_w = display_frame.shape[:2]
                         
                         # Calculate centered ROI zone (adjust size as needed)
-                        # ROI size: 130x250 (tighter box for better positioning)
-                        roi_width = 130
-                        roi_height = 250
+                        # ROI size: 180x320 (adjusted box dimensions)
+                        roi_width = 180
+                        roi_height = 320
                         
-                        # Center the ROI in the frame
+                        # Center the ROI horizontally and vertically
                         roi_left = (frame_w - roi_width) // 2
                         roi_top = (frame_h - roi_height) // 2
                         roi_right = roi_left + roi_width
-                        roi_bottom = roi_top + roi_height
+                        # Extend bottom edge downward without moving the top
+                        bottom_extension = 50  # Adjust this value to extend bottom down more/less
+                        roi_bottom = roi_top + roi_height + bottom_extension
                         
                         # Ensure ROI coordinates are within frame bounds
                         roi_left = max(0, min(roi_left, frame_w - 1))
@@ -2935,11 +2978,6 @@ class GuardMainControl:
                         
                         # Draw ROI zone rectangle with yellow border (thicker line for visibility)
                         cv2.rectangle(display_frame, (roi_left, roi_top), (roi_right, roi_bottom), (255, 255, 0), 3)
-                        
-                        # Draw label above ROI zone (ensure it's visible)
-                        label_y = max(25, roi_top - 5)  # Ensure label is at least 25 pixels from top
-                        cv2.putText(display_frame, "RFID Zone - Stand Here", (roi_left, label_y),
-                                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2)
                         
                         # Update LIVE CAMERA FEED panel with video frame (with ROI zone)
                         try:
@@ -3043,13 +3081,16 @@ class GuardMainControl:
                         if not ret:
                             continue
                         
+                        # Apply horizontal mirror flip (like a physical mirror)
+                        display_frame = cv2.flip(frame, 1)
+                        
                         # Add fallback status
                         font = cv2.FONT_HERSHEY_SIMPLEX
-                        cv2.putText(frame, "FALLBACK CAMERA FEED", (10, 30), font, 0.8, (0, 255, 255), 2)
-                        cv2.putText(frame, "Basic camera only", (10, 60), font, 0.6, (255, 255, 255), 2)
+                        cv2.putText(display_frame, "FALLBACK CAMERA FEED", (10, 30), font, 0.8, (0, 255, 255), 2)
+                        cv2.putText(display_frame, "Basic camera only", (10, 60), font, 0.6, (255, 255, 255), 2)
                         
                         # Update UI
-                        self.update_camera_feed(frame)
+                        self.update_camera_feed(display_frame)
                         time.sleep(0.033)
                         
                 except Exception as e:
@@ -3546,9 +3587,43 @@ class GuardMainControl:
         main_content = tk.Frame(self.main_screen_window, bg='#f0f8ff')
         main_content.pack(fill=tk.BOTH, expand=True, padx=20, pady=20)
         
-        # Current person display (large center area)
+        # Create split layout: 50/50 for camera feed and person info
+        # Left side - Live Camera Feed (50% width)
+        left_frame = tk.Frame(main_content, bg='#f0f8ff')
+        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 12))
+        
+        # Create camera feed section similar to guard UI
+        camera_frame = tk.LabelFrame(
+            left_frame,
+            text="LIVE CAMERA FEED",
+            font=('Arial', 14, 'bold'),
+            fg='#374151',
+            bg='#ffffff',
+            relief='groove',
+            bd=2
+        )
+        camera_frame.pack(fill=tk.BOTH, expand=True, padx=15, pady=15)
+        
+        # Camera feed label for main screen
+        self.main_screen_camera_label = tk.Label(
+            camera_frame,
+            text="📷 CAMERA FEED\n\n🔒 Camera is CLOSED\n\nCamera will show live feed\nwhen detection is active",
+            font=('Arial', 12),
+            fg='#374151',
+            bg='#dbeafe',
+            justify=tk.CENTER,
+            relief='sunken',
+            bd=3
+        )
+        self.main_screen_camera_label.pack(expand=True, fill=tk.BOTH, padx=10, pady=10)
+        
+        # Right side - Current Person display (50% width)
+        right_frame = tk.Frame(main_content, bg='#f0f8ff')
+        right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=(12, 0))
+        
+        # Current person display
         current_person_frame = tk.LabelFrame(
-            main_content,
+            right_frame,
             text="Current Person",
             font=('Arial', 18, 'bold'),
             fg='#1e3a8a',
@@ -3556,45 +3631,14 @@ class GuardMainControl:
             relief='solid',
             bd=2
         )
-        current_person_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 20))
+        current_person_frame.pack(fill=tk.BOTH, expand=True, pady=0)
         
         # Person info display
         self.person_display_frame = tk.Frame(current_person_frame, bg='#ffffff')
-        self.person_display_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=(20, 10))
+        self.person_display_frame.pack(fill=tk.BOTH, expand=True, padx=15, pady=15)
         
         # Initialize with standby message
         self.show_standby_message()
-        
-        # Create persistent Activity Log frame (outside person_display_frame so it won't be destroyed)
-        self.persistent_activity_log_frame = tk.LabelFrame(
-            current_person_frame,
-            text="ACTIVITY LOG",
-            font=('Arial', 14, 'bold'),
-            fg='#1e3a8a',
-            bg='#ffffff',
-            relief='solid',
-            bd=2
-        )
-        self.persistent_activity_log_frame.pack(fill=tk.BOTH, expand=False, padx=20, pady=(0, 20))
-        
-        # Create persistent activity log listbox
-        self.recent_entries_listbox = tk.Listbox(
-            self.persistent_activity_log_frame,
-            font=('Arial', 12),
-            bg='#ffffff',
-            fg='#1e3a8a',
-            selectbackground='#3b82f6',
-            height=8  # Fixed height
-        )
-        self.recent_entries_listbox.pack(fill=tk.BOTH, expand=False, padx=10, pady=10)
-        
-        # Add scrollbar for activity log
-        try:
-            scrollbar = tk.Scrollbar(self.persistent_activity_log_frame, orient=tk.VERTICAL, command=self.recent_entries_listbox.yview)
-            self.recent_entries_listbox.config(yscrollcommand=scrollbar.set)
-            scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        except Exception:
-            pass
     
     def load_person_image(self, person_info, max_width=800, max_height=800):
         """Load and resize person image from local folder"""
@@ -3683,27 +3727,25 @@ class GuardMainControl:
         standby_label.pack(expand=True)
     
     def display_person_info(self, person_data):
-        """Display person information on main screen"""
+        """Display person information on main screen - Image on top, info below"""
         # Clear previous content
         for widget in self.person_display_frame.winfo_children():
             widget.destroy()
         
-        # Person type and status
-        status_frame = tk.Frame(self.person_display_frame, bg='#ffffff')
-        status_frame.pack(fill=tk.X, pady=(0, 20))
+        # Load and display person image at the top (much smaller size to fit everything in one box)
+        person_photo = self.load_person_image(person_data, max_width=150, max_height=150)
+        if person_photo:
+            image_label = tk.Label(
+                self.person_display_frame,
+                image=person_photo,
+                bg='#ffffff',
+                relief='solid',
+                bd=2
+            )
+            image_label.image = person_photo  # Keep a reference
+            image_label.pack(pady=(0, 8))
         
-        # Person type
-        person_type_label = tk.Label(
-            status_frame,
-            text=f"Type: {person_data.get('type', 'Unknown').upper()}",
-            font=('Arial', 20, 'bold'),
-            fg='#1e3a8a',
-            bg='#ffffff'
-        )
-        person_type_label.pack(side=tk.LEFT)
-        
-        # Determine entry/exit/action consistently from either 'action' or 'status'
-        # For students, check detection_active flag to show DETECTING instead of ENTRY
+        # Determine status banner text and color
         action = person_data.get('action')
         status_val = str(person_data.get('status', '')).upper()
         
@@ -3713,7 +3755,6 @@ class GuardMainControl:
             elif status_val in ('TIME-OUT', 'EXIT', 'EXITED'):
                 action = 'EXIT'
             elif status_val in ('DETECTING', 'INCOMPLETE UNIFORM'):
-                # Don't convert DETECTING to ENTRY - keep it as DETECTING
                 action = 'DETECTING'
             else:
                 action = person_data.get('status', 'UNKNOWN')
@@ -3723,59 +3764,69 @@ class GuardMainControl:
             detection_active = getattr(self, 'detection_active', False)
             uniform_complete = getattr(self, 'uniform_detection_complete', False)
             
-            # CRITICAL: If status is TIME-IN or ENTRY, don't show DETECTING even if detection_active is True
-            # This happens when entry is saved but detection_active flag wasn't reset yet
             status_from_data = str(person_data.get('status', '')).upper()
             is_entry_status = status_from_data in ('TIME-IN', 'ENTRY', 'TIME-IN (WITH VIOLATION)', 'TIME-IN (EVENT MODE)')
             
             if detection_active and not uniform_complete and not is_entry_status:
-                # Detection in progress - show DETECTING (but not if entry was already saved)
                 status_text = "DETECTING"
-                status_color = '#f59e0b'  # Orange/amber
+                status_bg = '#f59e0b'  # Orange/amber
+                status_fg = '#ffffff'
             elif person_data.get('status') == 'COMPLETE UNIFORM' or uniform_complete:
-                # Complete uniform - show ENTRY
-                status_text = "ENTRY"
-                status_color = '#10b981'  # Green
+                status_text = "COMPLETE UNIFORM"
+                status_bg = '#10b981'  # Green
+                status_fg = '#ffffff'
+            elif status_val == 'INCOMPLETE UNIFORM':
+                status_text = "INCOMPLETE UNIFORM"
+                status_bg = '#dc2626'  # Red
+                status_fg = '#ffffff'
             elif str(action).upper() == 'ENTRY' or is_entry_status:
-                # Entry - prioritize entry status over DETECTING
-                # If status is TIME-IN, always show ENTRY, not DETECTING
                 if is_entry_status:
                     status_text = "ENTRY"
-                    status_color = '#10b981'  # Green for entry
+                    status_bg = '#10b981'  # Green
+                    status_fg = '#ffffff'
                 elif status_val == 'DETECTING':
                     status_text = "DETECTING"
-                    status_color = '#f59e0b'  # Orange/amber
+                    status_bg = '#f59e0b'  # Orange/amber
+                    status_fg = '#ffffff'
                 else:
-                    status_text = f"Status: {action}"
-                    status_color = '#10b981'  # Green for entry
+                    status_text = "ENTRY"
+                    status_bg = '#10b981'  # Green
+                    status_fg = '#ffffff'
             elif str(action).upper() == 'DETECTING':
                 status_text = "DETECTING"
-                status_color = '#f59e0b'  # Orange/amber
+                status_bg = '#f59e0b'  # Orange/amber
+                status_fg = '#ffffff'
             else:
-                status_text = f"Status: {action}"
-                status_color = '#f59e0b' if str(action).upper() != 'EXIT' else '#ef4444'
+                status_text = f"{action}"
+                status_bg = '#f59e0b' if str(action).upper() != 'EXIT' else '#ef4444'
+                status_fg = '#ffffff'
         else:
-            # For non-students, use original logic
+            # For non-students
             if person_data.get('status') == 'COMPLETE UNIFORM' or str(action).upper() == 'COMPLETE UNIFORM':
-                status_color = '#10b981'  # Green for complete uniform
-                status_text = "COMPLETE UNIFORM SUCCESS:"
+                status_text = "COMPLETE UNIFORM"
+                status_bg = '#10b981'  # Green
+                status_fg = '#ffffff'
             elif str(action).upper() == 'ENTRY':
-                status_color = '#10b981'  # Green for entry
-                status_text = f"Status: {action}"
+                status_text = "ENTRY"
+                status_bg = '#10b981'  # Green
+                status_fg = '#ffffff'
             else:
-                status_color = '#f59e0b'  # Orange for exit/other
-                status_text = f"Status: {action}"
+                status_text = f"{action}"
+                status_bg = '#f59e0b'  # Orange
+                status_fg = '#ffffff'
         
-        status_label = tk.Label(
-            status_frame,
+        # Status banner (full width, below picture)
+        status_banner = tk.Label(
+            self.person_display_frame,
             text=status_text,
-            font=('Arial', 20, 'bold'),
-            fg=status_color,
-            bg='#ffffff'
+            font=('Arial', 14, 'bold'),
+            fg=status_fg,
+            bg=status_bg,
+            pady=6
         )
-        status_label.pack(side=tk.RIGHT)
+        status_banner.pack(fill=tk.X, pady=(0, 8))
         
-        # Person details
+        # Person details (below status banner)
         details_frame = tk.Frame(self.person_display_frame, bg='#ffffff')
         details_frame.pack(fill=tk.BOTH, expand=True)
         
@@ -3783,11 +3834,11 @@ class GuardMainControl:
         name_label = tk.Label(
             details_frame,
             text=f"Name: {person_data.get('name', 'Unknown')}",
-            font=('Arial', 24, 'bold'),
+            font=('Arial', 16, 'bold'),
             fg='#1e3a8a',
             bg='#ffffff'
         )
-        name_label.pack(pady=(0, 10))
+        name_label.pack(pady=(0, 6))
         
         # ID - For students, prefer student_id or student_number over id (which might be RFID)
         if person_data.get('type') == 'student':
@@ -3800,11 +3851,11 @@ class GuardMainControl:
         id_label = tk.Label(
             details_frame,
             text=id_text,
-            font=('Arial', 18, 'bold'),
+            font=('Arial', 14, 'bold'),
             fg='#374151',
             bg='#ffffff'
         )
-        id_label.pack(pady=(0, 10))
+        id_label.pack(pady=(0, 6))
         
         # Additional info based on type
         if person_data.get('type') == 'student':
@@ -3821,26 +3872,26 @@ class GuardMainControl:
             course_label = tk.Label(
                 details_frame,
                 text=course_label_text,
-                font=('Arial', 16, 'bold'),
+                font=('Arial', 12, 'bold'),
                 fg='#3b82f6',
                 bg='#ffffff'
             )
-            course_label.pack(pady=(0, 5))
+            course_label.pack(pady=(0, 4))
             
             gender_label = tk.Label(
                 details_frame,
                 text=f"Gender: {person_data.get('gender', 'Unknown')}",
-                font=('Arial', 16, 'bold'),
+                font=('Arial', 12, 'bold'),
                 fg='#3b82f6',
                 bg='#ffffff'
             )
-            gender_label.pack(pady=(0, 5))
+            gender_label.pack(pady=(0, 4))
         
         elif person_data.get('type') == 'visitor':
             company_label = tk.Label(
                 details_frame,
                 text=f"Company: {person_data.get('company', 'N/A')}",
-                font=('Arial', 16, 'bold'),
+                font=('Arial', 14, 'bold'),
                 fg='#3b82f6',
                 bg='#ffffff'
             )
@@ -3849,7 +3900,7 @@ class GuardMainControl:
             purpose_label = tk.Label(
                 details_frame,
                 text=f"Purpose: {person_data.get('purpose', 'General Visit')}",
-                font=('Arial', 16, 'bold'),
+                font=('Arial', 14, 'bold'),
                 fg='#3b82f6',
                 bg='#ffffff'
             )
@@ -3859,11 +3910,11 @@ class GuardMainControl:
         time_label = tk.Label(
             details_frame,
             text=f"Time: {person_data.get('timestamp', 'Unknown')}",
-            font=('Arial', 14, 'bold'),
+            font=('Arial', 11, 'bold'),
             fg='#1e3a8a',
             bg='#ffffff'
         )
-        time_label.pack(pady=(20, 0))
+        time_label.pack(pady=(8, 0))
         
         # DO NOT add to recent entries here - entry should only be logged after complete uniform
         # Entry logging happens in record_complete_uniform_entry() for students
@@ -4568,35 +4619,35 @@ class GuardMainControl:
         special_buttons_frame = tk.Frame(type_frame, bg='#ffffff')
         special_buttons_frame.pack(fill=tk.X, pady=(0, 10))
         
-        # Manual visitor entry button - slightly bigger size
+        # Manual visitor entry button - same size as others
         self.manual_visitor_btn = tk.Button(
             special_buttons_frame,
             text="📝 Visitor",
             command=self.handle_manual_visitor,
-            font=('Arial', 11, 'bold'),  # Slightly bigger font
+            font=('Arial', 11, 'bold'),  # Standardized font
             bg='#10b981',
             fg='white',
             relief='raised',
             bd=2,
-            padx=12,  # Slightly bigger padding
-            pady=7,  # Slightly bigger padding
+            padx=12,  # Standardized padding
+            pady=7,  # Standardized padding
             cursor='hand2',
             activebackground='#059669',
             activeforeground='white'
         )
         self.manual_visitor_btn.pack(side=tk.LEFT, padx=(0, 8), fill=tk.X, expand=True)
         
-        # Event Mode toggle button - resized
+        # Event Mode toggle button - reduced padding to match single-line buttons
         self.event_mode_btn = tk.Button(
             special_buttons_frame,
             text="Event Mode:\nOFF",
-            font=('Arial', 10, 'bold'),  # Resized font
+            font=('Arial', 9, 'bold'),  # Font size 9 for two-line text
             bg='#9ca3af',  # Gray when OFF
             fg='white',
             relief='raised',
             bd=2,
-            padx=4,  # Resized padding
-            pady=2,  # Resized padding
+            padx=6,  # Reduced padding to match visual size
+            pady=4,  # Reduced padding to match visual size
             cursor='hand2',
             activebackground='#6b7280',
             activeforeground='white',
@@ -4604,27 +4655,61 @@ class GuardMainControl:
         )
         self.event_mode_btn.pack(side=tk.LEFT, padx=(8, 0), fill=tk.X, expand=True)
         
-        # Return RFID button - inside content frame
+        # Return RFID button - inside content frame (modified to have horizontal layout)
         return_rfid_frame = tk.Frame(self.entry_content_frame, bg='#ffffff')
         return_rfid_frame.pack(fill=tk.X, padx=15, pady=(15, 15))
         
-        # Add a globally accessible Return Assigned RFID button for quick access
+        # Create horizontal frame for RETURN RFID and Wednesday Mode buttons
+        return_rfid_buttons_frame = tk.Frame(return_rfid_frame, bg='#ffffff')
+        return_rfid_buttons_frame.pack(fill=tk.X)
+        
+        # Add a globally accessible Return Assigned RFID button
         self.return_assigned_rfid_btn = tk.Button(
-            return_rfid_frame,
+            return_rfid_buttons_frame,
             text="RETURN RFID",
             command=self.handle_rfid_history_tab,
-            font=('Arial', 12, 'bold'),
+            font=('Arial', 11, 'bold'),  # Font Arial, 11, bold
             bg='#f97316',
             fg='white',
             relief='raised',
             bd=2,
-            padx=12,
-            pady=8,
+            padx=12,  # Padding 12
+            pady=7,  # Padding 7
             cursor='hand2',
             activebackground='#ea580c',
             activeforeground='white'
         )
-        self.return_assigned_rfid_btn.pack(fill=tk.X, pady=(0, 15))
+        self.return_assigned_rfid_btn.pack(side=tk.LEFT, padx=(0, 5), fill=tk.X, expand=True)
+        
+        # Wednesday Mode button - reduced padding to match single-line buttons
+        self.wednesday_mode_btn = tk.Button(
+            return_rfid_buttons_frame,
+            text="Wednesday Mode:\nOFF",
+            font=('Arial', 9, 'bold'),  # Font size 9 for two-line text
+            bg='#9ca3af',  # Gray when OFF
+            fg='white',
+            relief='raised',
+            bd=2,
+            padx=6,  # Reduced padding to match visual size
+            pady=4,  # Reduced padding to match visual size
+            cursor='hand2',
+            activebackground='#6b7280',
+            activeforeground='white',
+            command=self.toggle_wednesday_mode
+        )
+        self.wednesday_mode_btn.pack(side=tk.LEFT, padx=(5, 0), fill=tk.X, expand=True)
+        
+        # Check if it's actually Wednesday on app start
+        today = datetime.datetime.now()
+        if today.weekday() == 2:
+            # It's actually Wednesday - enable Wednesday mode automatically
+            self.wednesday_mode_enabled = True
+            self.wednesday_mode_btn.config(
+                text="Wednesday Mode:\nON",
+                bg='#f59e0b',
+                activebackground='#d97706'
+            )
+            print("📅 Today is Wednesday - Wednesday Mode automatically enabled")
         
         # UNIFORM REQUIREMENTS box - always visible container inside Person ID Entry
         # The box stays visible, but requirement parts only appear when student ID is tapped
@@ -4755,7 +4840,8 @@ class GuardMainControl:
             cursor='hand2',
             activebackground='#b91c1c',
             activeforeground='white',
-            command=self.handle_interface_deny
+            command=self.handle_interface_deny,
+            state=tk.DISABLED  # Disabled by default on UI startup
         )
         self.deny_button.pack(side=tk.LEFT, padx=(2, 0), fill=tk.X, expand=True)
         
@@ -4868,9 +4954,9 @@ class GuardMainControl:
             print(f"⚠️ Could not set focus on hidden RFID Entry: {e}")
     
     def is_empty_rfid_available(self, rfid):
-        """Check if RFID is an available empty RFID card"""
+        """Check if RFID is an available empty RFID card - optimized for speed"""
         try:
-            # First check if RFID is already assigned to a student (local memory)
+            # FAST PATH: First check local memory - if already assigned, return False immediately
             if rfid in getattr(self, 'student_rfid_assignments', {}):
                 return False
             
@@ -4880,38 +4966,43 @@ class GuardMainControl:
             if hasattr(self, 'visitor_rfid_assignments') and rfid in getattr(self, 'visitor_rfid_assignments', {}):
                 return False
             
+            # Check local availability maps first (faster than Firebase)
+            if hasattr(self, 'student_rfid_availability_map') and rfid in self.student_rfid_availability_map:
+                if not self.student_rfid_availability_map.get(rfid, True):
+                    return False  # Marked as unavailable locally
+            
             # Note: student_forgot_rfids list is no longer used as a separate pool
             # Empty RFIDs are shared between visitor and student forgot ID
             # All empty RFIDs come from the "Empty RFID" collection in Firebase
             
-            # Check Firebase Empty RFID collection
+            # Check Firebase Empty RFID collection (only if not found in local memory)
             if self.firebase_initialized and self.db:
                 try:
                     empty_rfid_ref = self.db.collection('Empty RFID').document(rfid)
                     rfid_doc = empty_rfid_ref.get()
                     if rfid_doc.exists:
                         rfid_data = rfid_doc.to_dict() or {}
-                        # Check if available and not assigned
-                        if rfid_data.get('available', True) and not rfid_data.get('assigned_to'):
-                            # Check Firebase student_rfid_assignments collection
+                        # Quick check: if assigned_to field exists and is not empty, it's not available
+                        if rfid_data.get('assigned_to'):
+                            return False
+                        # Check if available flag is False
+                        if rfid_data.get('available') is False:
+                            return False
+                        
+                        # Only do additional Firebase queries if the document exists and seems available
+                        # This is faster - we check the most common case first
+                        if rfid_data.get('available', True):
+                            # Quick check: if no assigned_to and available is True, likely available
+                            # But do a quick cross-check with student_rfid_assignments (only if needed)
+                            # Skip visitor check to speed up - visitors are checked in main flow
                             try:
                                 assignments_ref = self.db.collection('student_rfid_assignments')
                                 assignments_query = assignments_ref.where('rfid', '==', rfid).where('status', '==', 'active').limit(1)
-                                assignments = assignments_query.get()
+                                assignments = list(assignments_query.get())
                                 if assignments:
                                     return False  # RFID is assigned to a student in Firebase
                             except Exception as e:
                                 print(f"⚠️ Error checking student_rfid_assignments for {rfid}: {e}")
-                            
-                            # Check Firebase visitors collection for active assignments
-                            try:
-                                visitors_ref = self.db.collection('visitors')
-                                visitors_query = visitors_ref.where('rfid', '==', rfid).where('status', 'in', ['registered', 'active']).limit(1)
-                                visitors = visitors_query.get()
-                                if visitors:
-                                    return False  # RFID is assigned to a visitor in Firebase
-                            except Exception as e:
-                                print(f"⚠️ Error checking visitors collection for {rfid}: {e}")
                             
                             return True
                 except Exception as e:
@@ -5189,19 +5280,22 @@ class GuardMainControl:
                             assignment_data = doc.to_dict()
                             # Check if assignment is still valid (not expired)
                             expiry_time_str = assignment_data.get('expiry_time', '')
+                            is_valid = True
                             if expiry_time_str:
                                 try:
                                     expiry_time = datetime.datetime.strptime(expiry_time_str, "%Y-%m-%d %H:%M:%S")
-                                    if datetime.datetime.now() < expiry_time:
-                                        assignment_info = assignment_data
-                                        break
+                                    if datetime.datetime.now() >= expiry_time:
+                                        is_valid = False
                                 except Exception:
                                     # If expiry parsing fails, assume valid
-                                    assignment_info = assignment_data
-                                    break
-                            else:
-                                # No expiry time, assume valid
+                                    pass
+                            
+                            if is_valid:
                                 assignment_info = assignment_data
+                                # CRITICAL: Add to local memory immediately for faster next tap
+                                if rfid not in self.student_rfid_assignments:
+                                    self.student_rfid_assignments[rfid] = assignment_data
+                                    print(f"✅ DEBUG: Added Firebase assignment to local memory for faster processing: {rfid}")
                                 break
                 except Exception as e:
                     print(f"⚠️ Error checking Firebase student_rfid_assignments for RFID {rfid}: {e}")
@@ -5229,6 +5323,16 @@ class GuardMainControl:
                 print(f"⚠️ Error checking student info for RFID {rfid}: {e}")
             
             # Check if RFID is an empty RFID before showing unknown error
+            # FAST PATH: Skip empty RFID check if RFID is already in local memory (already assigned)
+            if rfid in getattr(self, 'student_rfid_assignments', {}):
+                print(f"⚠️ RFID {rfid} is in student_rfid_assignments but wasn't processed - this shouldn't happen")
+                # Try to process it anyway
+                assignment_info = self.student_rfid_assignments[rfid]
+                print(f"🔍 RFID {rfid} is assigned to student (forgot ID): {assignment_info.get('name', 'Unknown')} - processing entry/exit")
+                self.handle_student_forgot_id_rfid_tap(rfid)
+                self.root.after(100, self.set_rfid_entry_focus)
+                return
+            
             try:
                 if self.is_empty_rfid_available(rfid):
                     print(f"🔍 Empty RFID detected: {rfid}")
@@ -5372,6 +5476,67 @@ class GuardMainControl:
         except Exception as e:
             print(f"ERROR: Error toggling event mode: {e}")
             messagebox.showerror("Error", f"Failed to toggle event mode: {e}")
+    
+    def toggle_wednesday_mode(self):
+        """Toggle Wednesday mode on/off (manual override)"""
+        try:
+            # Initialize flag if not exists
+            if not hasattr(self, 'wednesday_mode_enabled'):
+                self.wednesday_mode_enabled = False
+            
+            self.wednesday_mode_enabled = not self.wednesday_mode_enabled
+            
+            if self.wednesday_mode_enabled:
+                self.wednesday_mode_btn.config(
+                    text="Wednesday Mode:\nON",
+                    bg='#f59e0b',  # Orange/amber when ON
+                    activebackground='#d97706'
+                )
+                self.add_activity_log("Wednesday Mode: ENABLED (Manual Override)")
+                print("✅ Wednesday Mode ENABLED (Manual Override)")
+            else:
+                self.wednesday_mode_btn.config(
+                    text="Wednesday Mode:\nOFF",
+                    bg='#9ca3af',  # Gray when OFF
+                    activebackground='#6b7280'
+                )
+                self.add_activity_log("Wednesday Mode: DISABLED")
+                print("❌ Wednesday Mode DISABLED")
+            
+            # CRITICAL: If a student is currently being processed, refresh their requirements
+            # This applies Wednesday mode immediately to the current student
+            if hasattr(self, 'current_student_info_for_timer') and self.current_student_info_for_timer:
+                try:
+                    student_info = self.current_student_info_for_timer
+                    course = student_info.get('course', '')
+                    gender = student_info.get('gender', '')
+                    
+                    # Refresh requirements with new Wednesday mode setting
+                    self.set_uniform_requirements_by_course(course, gender)
+                    
+                    # If detection is active, switch model if needed
+                    if hasattr(self, 'detection_system') and self.detection_system:
+                        if hasattr(self, 'detection_active') and self.detection_active:
+                            # Get current RFID
+                            rfid = student_info.get('rfid') or student_info.get('id')
+                            if rfid:
+                                # Get new model path with Wednesday mode
+                                new_model_path = self._get_model_path_for_person(rfid, 'student')
+                                
+                                # Switch model if different
+                                if hasattr(self.detection_system, 'model_path'):
+                                    if self.detection_system.model_path != new_model_path:
+                                        print(f"🔄 Switching model to: {new_model_path} (Wednesday mode changed)")
+                                        self.detection_system.model_path = new_model_path
+                                        if hasattr(self.detection_system, 'load_model'):
+                                            self.detection_system.load_model()
+                    
+                    print("✅ Wednesday mode change applied to current student")
+                except Exception as e:
+                    print(f"⚠️ Could not refresh current student with Wednesday mode: {e}")
+        
+        except Exception as e:
+            print(f"⚠️ Error toggling Wednesday mode: {e}")
     
     def handle_forgot_id(self):
         """Handle student who forgot their ID - open student verification tab"""
@@ -9414,7 +9579,13 @@ class GuardMainControl:
                 self.update_main_screen_with_visitor(visitor_info, 'time_in', current_time)
             
             # Open gate and update gate status for visitor entry
-            self.open_gate()
+            print(f"🔓 Opening gate for visitor entry: {visitor_info.get('name', 'Unknown')}")
+            gate_opened = self.open_gate(direction="entry")
+            if not gate_opened:
+                print(f"⚠️ WARNING: Gate open command failed - retrying...")
+                # Retry once after 500ms
+                self.root.after(500, lambda: self.open_gate(direction="entry"))
+            
             if self.main_screen_window and self.main_screen_window.winfo_exists():
                 self.update_main_screen_with_gate_status("UNLOCKED", "VISITOR ENTRY")
             
@@ -9488,10 +9659,10 @@ class GuardMainControl:
             if self.main_screen_window and self.main_screen_window.winfo_exists():
                 self.update_main_screen_with_visitor(visitor_info, 'time_out', current_time, duration=str(duration))
             
-            # Close gate and update gate status for visitor exit
-            self.close_gate()
+            # Open gate and update gate status for visitor exit (after timeout)
+            self.open_gate(direction="exit")
             if self.main_screen_window and self.main_screen_window.winfo_exists():
-                self.update_main_screen_with_gate_status("LOCKED", "VISITOR EXIT")
+                self.update_main_screen_with_gate_status("UNLOCKED", "VISITOR EXIT")
             
             # Don't call add_to_recent_entries here - update_main_screen_with_visitor will do it
             # This prevents duplicate entries in activity log
@@ -9588,7 +9759,7 @@ class GuardMainControl:
                 # Handle time-in first (this saves to Firebase and adds to activity log)
                 self.handle_teacher_timein(rfid, teacher_info)
                 
-                # Update main screen with teacher info (no detection)
+                # Update main screen with teacher info (no detection) - ENTRY status
                 # This is called AFTER handle_teacher_timein so the activity log entry is already added
                 try:
                     person_info = {
@@ -9598,7 +9769,7 @@ class GuardMainControl:
                         'course': 'N/A',
                         'gender': teacher_info.get('gender', 'Unknown'),
                         'timestamp': self.get_current_timestamp(),
-                        'status': 'TIME-IN',
+                        'status': 'ENTRY',  # Changed from TIME-IN to ENTRY
                         'action': 'ENTRY',
                         'rfid': rfid
                     }
@@ -9606,11 +9777,14 @@ class GuardMainControl:
                         self.update_main_screen_with_person(person_info)
                         # Note: Entry is already added by handle_teacher_timein via add_to_recent_entries
                         # No need to manually add again to avoid duplicates
+                        
+                        # Schedule main screen clear after 10 seconds for teacher entry
+                        self._schedule_main_screen_clear()
                 except Exception:
                     pass
                 
                 # Open gate and update gate status for teacher entry
-                self.open_gate()
+                self.open_gate(direction="entry")
                 if self.main_screen_window and self.main_screen_window.winfo_exists():
                     self.update_main_screen_with_gate_status("UNLOCKED", "TEACHER ENTRY")
 
@@ -9622,7 +9796,7 @@ class GuardMainControl:
                 # Handle time-out first (this saves to Firebase and adds to activity log)
                 self.handle_teacher_timeout(rfid, teacher_info)
                 
-                # Update main screen to TIME-OUT display for teacher
+                # Update main screen to EXIT display for teacher
                 # This is called AFTER handle_teacher_timeout so the activity log entry is already added
                 try:
                     person_info = {
@@ -9632,7 +9806,7 @@ class GuardMainControl:
                         'course': 'N/A',
                         'gender': teacher_info.get('gender', 'Unknown'),
                         'timestamp': self.get_current_timestamp(),
-                        'status': 'TIME-OUT',
+                        'status': 'EXIT',  # Changed from TIME-OUT to EXIT
                         'action': 'EXIT',
                         'rfid': rfid
                     }
@@ -9640,13 +9814,15 @@ class GuardMainControl:
                         self.update_main_screen_with_person(person_info)
                         # Note: Entry is already added by handle_teacher_timeout via add_to_recent_entries
                         # No need to manually add again to avoid duplicates
+                        
+                        # Schedule main screen clear after 10 seconds for teacher exit
+                        self._schedule_main_screen_clear()
                 except Exception:
                     pass
                 
-                # Open gate and update gate status for teacher exit (keep open for guard control)
-                self.open_gate()
-                if self.main_screen_window and self.main_screen_window.winfo_exists():
-                    self.update_main_screen_with_gate_status("UNLOCKED", "TEACHER EXIT")
+                # Gate is already unlocked in handle_teacher_timeout - don't lock it again
+                # The handle_teacher_timeout function already calls open_gate(direction="exit")
+                # So the gate status is already set to UNLOCKED in handle_teacher_timeout
 
                 print(f"SUCCESS: Teacher {teacher_info.get('name', 'Unknown')} - EXIT")
                 
@@ -9673,7 +9849,7 @@ class GuardMainControl:
                     'name': teacher_info.get('name', f'Teacher {rfid}'),
                     'type': 'teacher',
                     'timestamp': current_time,
-                    'status': 'TIME-IN',
+                    'status': 'ENTRY',  # Changed from TIME-IN to ENTRY
                     'action': 'ENTRY',
                     'guard_id': self.current_guard_id or 'Unknown'
                 }
@@ -9722,13 +9898,18 @@ class GuardMainControl:
                     'name': teacher_info.get('name', f'Teacher {rfid}'),
                     'type': 'teacher',
                     'timestamp': current_time,
-                    'status': 'TIME-OUT',
+                    'status': 'EXIT',  # Changed from TIME-OUT to EXIT
                     'action': 'EXIT',
                     'guard_id': self.current_guard_id or 'Unknown'
                 }
                 self.add_to_recent_entries(person_data_exit)
             except Exception:
                 pass
+            
+            # Open gate and update gate status for teacher exit (after timeout)
+            self.open_gate(direction="exit")
+            if self.main_screen_window and self.main_screen_window.winfo_exists():
+                self.update_main_screen_with_gate_status("UNLOCKED", "TEACHER EXIT")
 
         except Exception as e:
             print(f"ERROR: Error handling teacher time-out: {e}")
@@ -9842,10 +10023,10 @@ class GuardMainControl:
             
             # Determine status based on activity type
             if activity_type == 'time_in':
-                status = 'TIME-IN'
+                status = 'ENTRY'  # Changed from TIME-IN to ENTRY
                 action = 'ENTRY'
             else:  # time_out
-                status = 'TIME-OUT'
+                status = 'EXIT'  # Changed from TIME-OUT to EXIT
                 action = 'EXIT'
             
             # Create person_info dict for visitor
@@ -11763,7 +11944,7 @@ class GuardMainControl:
             print(f"✅ Added RFID {rfid} to recent entry cache (timestamp: {self.recent_entry_cache[rfid]})")
             
             # Open gate and update gate status for student entry
-            self.open_gate()
+            self.open_gate(direction="entry")
             if self.main_screen_window and self.main_screen_window.winfo_exists():
                 self.update_main_screen_with_gate_status("UNLOCKED", "STUDENT ENTRY")
             
@@ -11856,6 +12037,7 @@ class GuardMainControl:
             
             # CRITICAL: Schedule main screen clear timer after entry is recorded
             # This ensures the student information disappears after 10 seconds
+            # This applies to ALL entries including Wednesday mode entries
             # Clear any existing timer first to avoid conflicts
             try:
                 if hasattr(self, 'main_screen_clear_timer') and self.main_screen_clear_timer is not None:
@@ -11870,13 +12052,18 @@ class GuardMainControl:
                 # The clear function checks these flags
                 self.detection_active = False
                 self.uniform_detection_complete = True
+                # CRITICAL: Force clear denied_button_clicked to ensure timer can clear screen
+                # This is especially important for Wednesday mode entries
+                if hasattr(self, 'denied_button_clicked'):
+                    self.denied_button_clicked = False
                 print(f"✅ Set detection flags for clear timer: detection_active=False, uniform_detection_complete=True")
                 
                 # Schedule new timer to clear main screen after 10 seconds
                 # CRITICAL: Capture rfid in closure to ensure it's available when timer fires
+                # This timer MUST fire after 10 seconds for ALL entries including Wednesday mode
                 def clear_main_screen(rfid_param=rfid):  # Capture rfid as parameter
                     try:
-                        print(f"⏰ Timer fired - clearing main screen after 10 seconds")
+                        print(f"⏰ Timer fired - clearing main screen after 10 seconds (including Wednesday mode entries)")
                         print(f"   Current state: detection_active={getattr(self, 'detection_active', 'N/A')}, uniform_detection_complete={getattr(self, 'uniform_detection_complete', 'N/A')}")
                         print(f"   RFID: {rfid_param}")
                         # Force clear incomplete_student_info_for_approve before clearing
@@ -11885,6 +12072,9 @@ class GuardMainControl:
                         # Force clear violations before clearing
                         if hasattr(self, 'active_session_violations') and rfid_param and rfid_param in self.active_session_violations:
                             del self.active_session_violations[rfid_param]
+                        # Force clear denied_button_clicked to ensure screen can clear
+                        if hasattr(self, 'denied_button_clicked'):
+                            self.denied_button_clicked = False
                         self._clear_main_screen_after_delay()
                     except Exception as e:
                         print(f"❌ ERROR in clear_main_screen timer callback: {e}")
@@ -11892,7 +12082,7 @@ class GuardMainControl:
                         traceback.print_exc()
                 
                 self.main_screen_clear_timer = self.root.after(10000, clear_main_screen)
-                print(f"✅ Scheduled main screen clear after 10 seconds (entry recorded) - timer ID: {self.main_screen_clear_timer}")
+                print(f"✅ Scheduled main screen clear after 10 seconds (entry recorded, applies to Wednesday mode too) - timer ID: {self.main_screen_clear_timer}")
                 print(f"   Timer will fire at: {current_time} + 10 seconds")
             except Exception as e:
                 print(f"❌ ERROR: Could not schedule main screen clear timer: {e}")
@@ -12132,7 +12322,7 @@ class GuardMainControl:
                     print(f"⚠️ Warning: Could not maintain guard camera feed: {e}")
                 
                 # Auto-open gate
-                self.open_gate()
+                self.open_gate(direction="entry")
                 if self.main_screen_window and self.main_screen_window.winfo_exists():
                     self.update_main_screen_with_gate_status("UNLOCKED", "APPROVED (VIOLATION APPROVED)")
                 
@@ -12269,7 +12459,7 @@ class GuardMainControl:
                         print(f"⚠️ Warning: Could not maintain guard camera feed: {e}")
                     
                     # Open gate and update gate status for event mode entry
-                    self.open_gate()
+                    self.open_gate(direction="entry")
                     if self.main_screen_window and self.main_screen_window.winfo_exists():
                         self.update_main_screen_with_gate_status("UNLOCKED", "APPROVED (EVENT MODE)")
                     
@@ -12350,7 +12540,7 @@ class GuardMainControl:
                         print(f"⚠️ Warning: Could not maintain guard camera feed: {e}")
                     
                     # Open gate and update gate status for event mode exit (keep open for guard control)
-                    self.open_gate()
+                    self.open_gate(direction="exit")
                     if self.main_screen_window and self.main_screen_window.winfo_exists():
                         self.update_main_screen_with_gate_status("UNLOCKED", "EVENT MODE EXIT")
                     
@@ -12740,18 +12930,27 @@ class GuardMainControl:
             camera_mod = importlib.util.module_from_spec(spec)
             loader.exec_module(camera_mod)
 
-            # Determine model path using external module's mapping
-            model_path = camera_mod.model_path_for_student({
-                'student_id': student_info.get('student_id'),
-                'name': student_info.get('name'),
-                'course': student_info.get('course'),
-                'gender': student_info.get('gender'),
-                'rfid': student_info.get('rfid') or student_info.get('id')
-            })
-
+            # Determine model path - use main UI's function which includes Wednesday mode logic
+            # This ensures house shirt.pt is used when Wednesday mode is enabled
+            rfid = student_info.get('rfid') or student_info.get('id')
+            model_path = self._get_model_path_for_person(rfid, 'student')
+            
+            if not model_path:
+                # Fallback to external module's mapping if main UI function returns None
+                print("⚠️ Main UI model path returned None, trying external module mapping...")
+                model_path = camera_mod.model_path_for_student({
+                    'student_id': student_info.get('student_id'),
+                    'name': student_info.get('name'),
+                    'course': student_info.get('course'),
+                    'gender': student_info.get('gender'),
+                    'rfid': rfid
+                })
+            
             if not model_path:
                 print("⚠️ No model path resolved; aborting external detection")
                 return False
+            
+            print(f"🔍 Model path determined: {model_path} (Wednesday mode: {getattr(self, 'wednesday_mode_enabled', False)})")
 
             # Stop guard preview to free the camera before starting external detection
             try:
@@ -13069,6 +13268,19 @@ class GuardMainControl:
                     self.uniform_detection_complete = False
                     # Keep current_student_info_for_timer and current_rfid_for_timer until timeout completes
                     
+                    # CRITICAL: If DENY was clicked, preserve student_info in backup locations
+                    # to prevent "missing student information" error when detection ends
+                    if hasattr(self, 'denied_button_clicked') and self.denied_button_clicked:
+                        if hasattr(self, 'current_student_info_for_timer') and self.current_student_info_for_timer:
+                            # Preserve in incomplete_student_info_for_approve if not already set
+                            if not hasattr(self, 'incomplete_student_info_for_approve') or not self.incomplete_student_info_for_approve:
+                                self.incomplete_student_info_for_approve = self.current_student_info_for_timer
+                                print(f"✅ Preserved student_info in incomplete_student_info_for_approve after DENY clicked")
+                            # Also preserve in complete_uniform_student_info if not already set
+                            if not hasattr(self, 'complete_uniform_student_info') or not self.complete_uniform_student_info:
+                                self.complete_uniform_student_info = self.current_student_info_for_timer
+                                print(f"✅ Preserved student_info in complete_uniform_student_info after DENY clicked")
+                    
                     # After it exits, restart display camera and guard camera
                     try:
                         # Restart display camera for plain feed
@@ -13189,7 +13401,7 @@ class GuardMainControl:
                 self.update_main_screen_with_permanent_student(student_info, 'time_out', current_time, rfid=rfid)
             
             # Open gate and update gate status for student exit (keep open for guard control)
-            self.open_gate()
+            self.open_gate(direction="exit")
             if self.main_screen_window and self.main_screen_window.winfo_exists():
                 self.update_main_screen_with_gate_status("UNLOCKED", "STUDENT EXIT")
             
@@ -13456,7 +13668,7 @@ class GuardMainControl:
                 common_ports = ['/dev/ttyUSB0', '/dev/ttyACM0', '/dev/ttyACM1', 'COM3', 'COM4']
                 for port in common_ports:
                     try:
-                        test_serial = serial.Serial(port, 9600, timeout=1)
+                        test_serial = serial.Serial(port, 115200, timeout=1)
                         test_serial.close()
                         arduino_port = port
                         break
@@ -13464,7 +13676,7 @@ class GuardMainControl:
                         continue
             
             if arduino_port:
-                self.arduino_serial = serial.Serial(arduino_port, 9600, timeout=1)
+                self.arduino_serial = serial.Serial(arduino_port, 115200, timeout=1)
                 self.arduino_connected = True
                 print(f"SUCCESS: Arduino connected on port: {arduino_port}")
                 self.add_activity_log(f"Arduino connected on port: {arduino_port}")
@@ -13499,9 +13711,25 @@ class GuardMainControl:
         """Send command to Arduino for gate control"""
         try:
             if self.arduino_connected and hasattr(self, 'arduino_serial'):
-                self.arduino_serial.write(command.encode())
-                print(f"📤 Sent to Arduino: {command}")
-                self.add_activity_log(f"Arduino command sent: {command}")
+                # Map UI commands to Arduino commands
+                command_map = {
+                    "APPROVE": "unlock enter" if self.current_gate_direction == "entry" else ("unlock exit" if self.current_gate_direction == "exit" else "unlock enter"),
+                    "DENY": "hold",
+                    "OPEN": "unlock enter" if self.current_gate_direction == "entry" else ("unlock exit" if self.current_gate_direction == "exit" else "unlock enter"),
+                    "CLOSE": "lock",
+                    "HOLD": "hold",
+                    "LOCK": "lock",
+                    "UNLOCK_ENTER": "unlock enter",
+                    "UNLOCK_EXIT": "unlock exit"
+                }
+                
+                # Get mapped command or use original if not in map
+                arduino_cmd = command_map.get(command.upper(), command.lower())
+                
+                # Send command with newline
+                self.arduino_serial.write((arduino_cmd + '\n').encode())
+                print(f"📤 Sent to Arduino: {arduino_cmd} (from UI command: {command})")
+                self.add_activity_log(f"Arduino command sent: {arduino_cmd}")
                 return True
             else:
                 print("WARNING: Arduino not connected - command not sent")
@@ -13511,13 +13739,29 @@ class GuardMainControl:
             self.add_activity_log(f"Arduino command failed: {e}")
             return False
     
-    def open_gate(self):
-        """Open the gate via Arduino"""
+    def open_gate(self, direction=None):
+        """Open the gate via Arduino
+        
+        Args:
+            direction: "entry" or "exit". If None, uses self.current_gate_direction
+        """
         try:
-            success = self.send_arduino_command("OPEN")
+            # Use provided direction or fall back to stored direction
+            if direction:
+                self.current_gate_direction = direction
+            elif self.current_gate_direction is None:
+                # Default to entry if no direction specified
+                self.current_gate_direction = "entry"
+            
+            # Send appropriate command based on direction
+            if self.current_gate_direction == "exit":
+                success = self.send_arduino_command("UNLOCK_EXIT")
+            else:
+                success = self.send_arduino_command("UNLOCK_ENTER")
+            
             if success:
-                self.add_activity_log("Gate opened via Arduino")
-                print("🚪 Gate opened")
+                self.add_activity_log(f"Gate opened via Arduino ({self.current_gate_direction})")
+                print(f"🚪 Gate opened ({self.current_gate_direction})")
             return success
         except Exception as e:
             print(f"ERROR: Error opening gate: {e}")
@@ -13526,13 +13770,25 @@ class GuardMainControl:
     def close_gate(self):
         """Close the gate via Arduino"""
         try:
-            success = self.send_arduino_command("CLOSE")
+            success = self.send_arduino_command("LOCK")
             if success:
                 self.add_activity_log("Gate closed via Arduino")
                 print("🚪 Gate closed")
             return success
         except Exception as e:
             print(f"ERROR: Error closing gate: {e}")
+            return False
+    
+    def hold_gate(self):
+        """Put gate in hold/pending state via Arduino"""
+        try:
+            success = self.send_arduino_command("HOLD")
+            if success:
+                self.add_activity_log("Gate set to HOLD state (Pending Decision)")
+                print("⏸️ Gate in HOLD state")
+            return success
+        except Exception as e:
+            print(f"ERROR: Error setting gate to HOLD: {e}")
             return False
     
     def handle_approve_button(self):
@@ -13737,7 +13993,7 @@ class GuardMainControl:
                             print(f"✅ Cleared incomplete student info for APPROVE")
                             
                             # Open gate and update gate status (entry already saved above)
-                            self.open_gate()
+                            self.open_gate(direction="entry")
                             if self.main_screen_window and self.main_screen_window.winfo_exists():
                                 self.update_main_screen_with_gate_status("UNLOCKED", "APPROVED (WITH VIOLATION)")
                             
@@ -13935,6 +14191,11 @@ class GuardMainControl:
                         self.handle_approve_button()
                     elif data == "DENY":
                         self.handle_deny_button()
+                    # Detect sensor lock messages (both sensors LOW 0,0)
+                    elif "Person successfully entered. Locking door" in data or "Person successfully exited. Locking door" in data:
+                        print(f"📥 Arduino sensor lock detected: {data}")
+                        self.add_activity_log(f"Sensor lock detected: {data}")
+                        self.handle_sensor_lock()
                     elif data:
                         print(f"📥 Arduino data: {data}")
                         self.add_activity_log(f"Arduino data received: {data}")
@@ -13946,6 +14207,42 @@ class GuardMainControl:
             print(f"ERROR: Error listening for Arduino buttons: {e}")
             # Retry after delay
             self.root.after(1000, self.listen_for_arduino_buttons)
+    
+    def handle_sensor_lock(self):
+        """Handle sensor lock event - both IR sensors detected LOW (0,0) after person passage"""
+        try:
+            print("🔒 Sensor lock detected: Both IR sensors are LOW (0,0) - Person has passed through")
+            
+            # Cancel any pending main screen clear timers
+            if hasattr(self, 'main_screen_clear_timer') and self.main_screen_clear_timer is not None:
+                try:
+                    self.root.after_cancel(self.main_screen_clear_timer)
+                    self.main_screen_clear_timer = None
+                    print("✅ Cancelled pending main screen clear timer")
+                except Exception as e:
+                    print(f"⚠️ Warning: Could not cancel timer: {e}")
+            
+            # Ensure gate is locked (Arduino already locked both solenoids, but update UI state)
+            try:
+                if hasattr(self, 'gate_status_label') and self.gate_status_label:
+                    self.gate_status_label.config(text="🔒 Gate: Locked", fg='#dc2626')
+                print("🔒 Gate status updated to Locked")
+            except Exception as e:
+                print(f"⚠️ Warning: Could not update gate status: {e}")
+            
+            # Reset gate direction
+            if hasattr(self, 'current_gate_direction'):
+                self.current_gate_direction = None
+                print("🔄 Gate direction reset")
+            
+            # Immediately return to standby mode
+            self.show_standby_message()
+            print("✅ Returned to standby mode (sensor lock)")
+            self.add_activity_log("System returned to standby - Person passed through (sensors 0,0)")
+            
+        except Exception as e:
+            print(f"ERROR: Error handling sensor lock: {e}")
+            self.add_activity_log(f"Error handling sensor lock: {e}")
     
     def process_detection_result_for_gate(self, detection_result):
         """Process detection result and prepare for gate control"""
@@ -13967,7 +14264,7 @@ class GuardMainControl:
                 self.add_activity_log(f"ERROR: Uniform violation detected: {violation_text} (Confidence: {confidence:.2f})")
                 print(f"ERROR: Uniform violation: {violation_text}")
                 
-                # Save uniform violation to Firebase when detected (as pending - will finalize when student exits/gives up)
+                # Store violation in session tracking (NOT saved to Firebase yet - will be saved when ACCESS GRANTED is clicked)
                 try:
                     # Get current student info from detection system
                     current_rfid = None
@@ -14001,7 +14298,7 @@ class GuardMainControl:
                                 
                                 if missing_items:
                                     print(f"✅ Using violations list for missing_items: {missing_items}")
-                                    print(f"   - Only actual missing items will be stored in violation history")
+                                    print(f"   - Violation will be stored in session tracking (NOT saved to Firebase until ACCESS GRANTED)")
                                 else:
                                     print(f"⚠️ No violations list available - missing_items will be empty")
                                     print(f"   - This is correct: we only store actual missing items, not all unconfirmed items")
@@ -14019,19 +14316,23 @@ class GuardMainControl:
                                         if ', '.join(missing_items) not in violation_text:
                                             violation_details += f" - Missing: {', '.join(missing_items)}"
                                 
-                                # Save as pending (is_final=False) - will be finalized when student exits/gives up
-                                self.save_student_violation_to_firebase(
-                                    student_id=student_id,
-                                    violation_type='uniform_violation',
-                                    timestamp=current_time,
-                                    student_info=student_info,
-                                    violation_details=violation_details,
-                                    is_final=False,  # Pending until student gives up
-                                    rfid=current_rfid,
-                                    missing_items=missing_items  # Pass missing items list
-                                )
+                                # CRITICAL: Store violation in session tracking ONLY (NOT saved to Firebase yet)
+                                # Violation will only be saved to Firebase when ACCESS GRANTED is clicked
+                                if current_rfid not in self.active_session_violations:
+                                    self.active_session_violations[current_rfid] = []
+                                violation_entry = {
+                                    'student_id': student_id,
+                                    'violation_type': 'uniform_violation',
+                                    'timestamp': current_time,
+                                    'details': violation_details,
+                                    'student_info': student_info,
+                                    'missing_items': missing_items if missing_items else []
+                                }
+                                self.active_session_violations[current_rfid].append(violation_entry)
+                                print(f"✅ Violation stored in session tracking (pending ACCESS GRANTED confirmation)")
+                                print(f"   - Will be saved to Firebase only when ACCESS GRANTED is clicked")
                 except Exception as e:
-                    print(f"WARNING: Failed to save uniform violation to Firebase: {e}")
+                    print(f"WARNING: Failed to store violation in session tracking: {e}")
             
             # Update main screen with detection result
             if self.main_screen_window and self.main_screen_window.winfo_exists():
@@ -14320,47 +14621,12 @@ class GuardMainControl:
                             'course': 'Unknown'
                         }
                 
-                # Always save to violation_history (for tracking all attempts)
+                # CRITICAL: Only save to violation_history when is_final=True (when ACCESS GRANTED is clicked)
+                # Do NOT save to Firebase when is_final=False - violations should only be saved after guard confirms
                 violation_ref = self.db.collection('student_violations').document(student_id)
                 violation_doc = violation_ref.get()
                 
-                # Add violation details to history (always save, even if pending)
-                if violation_details:
-                    # Use student_id_timestamp format for violation_history document ID
-                    formatted_timestamp = self.format_document_id(timestamp)
-                    doc_id = f"{student_id}_{formatted_timestamp}"
-                    details_ref = violation_ref.collection('violation_history').document(doc_id)
-                    history_entry = {
-                        'violation_type': violation_type,
-                        'timestamp': timestamp,
-                        'details': violation_details,
-                        'student_id': student_id,
-                        'status': 'pending' if not is_final else 'finalized',
-                        'rfid': rfid or 'unknown'
-                    }
-                    # Always add missing_items field (even if empty) for uniform violations
-                    # This ensures the field exists and can be updated later during finalization
-                    if missing_items and isinstance(missing_items, list) and len(missing_items) > 0:
-                        history_entry['missing_items'] = missing_items
-                        print(f"✅ Storing missing items in violation history: {missing_items}")
-                        print(f"   - Document ID: {doc_id}")
-                        print(f"   - Violation type: {violation_type}")
-                    elif violation_type == 'uniform_violation':
-                        # For uniform violations, always include missing_items field (even if empty)
-                        # It will be updated during finalization with correct checkbox state
-                        history_entry['missing_items'] = []
-                        print(f"⚠️ No missing_items provided for uniform violation - setting to empty list")
-                        print(f"   - Will be updated during finalization with checkbox state")
-                        print(f"   - Document ID: {doc_id}")
-                    else:
-                        print(f"⚠️ WARNING: No missing_items provided or empty list for violation history")
-                        print(f"   - missing_items value: {missing_items}")
-                        print(f"   - Document ID: {doc_id}")
-                    # Use set with merge=True to ensure fields can be updated later
-                    details_ref.set(history_entry, merge=True)
-                    print(f"✅ Saved violation history document: {doc_id}")
-                
-                # If pending (not final), store in session tracking but don't increment count yet
+                # If pending (not final), store in session tracking ONLY - do NOT save to Firebase yet
                 if not is_final:
                     if rfid:
                         if rfid not in self.active_session_violations:
@@ -14376,12 +14642,45 @@ class GuardMainControl:
                         if missing_items and isinstance(missing_items, list) and len(missing_items) > 0:
                             violation_entry['missing_items'] = missing_items
                         self.active_session_violations[rfid].append(violation_entry)
-                        print(f"INFO: Violation saved as PENDING (session tracking) - will finalize when student exits/gives up")
+                        print(f"INFO: Violation stored in session tracking ONLY (NOT saved to Firebase) - will be saved when ACCESS GRANTED is clicked")
                     else:
                         print(f"WARNING: RFID not provided for pending violation - cannot track in session")
-                    return  # Don't update count or main document yet
+                    return  # Don't update count or main document yet - do NOT save to Firebase
                 
-                # If final, update violation count and main document
+                # If final (ACCESS GRANTED clicked), save to violation_history and update violation count
+                # Add violation details to history (only when is_final=True)
+                if violation_details:
+                    # Use student_id_timestamp format for violation_history document ID
+                    formatted_timestamp = self.format_document_id(timestamp)
+                    doc_id = f"{student_id}_{formatted_timestamp}"
+                    details_ref = violation_ref.collection('violation_history').document(doc_id)
+                    history_entry = {
+                        'violation_type': violation_type,
+                        'timestamp': timestamp,
+                        'details': violation_details,
+                        'student_id': student_id,
+                        'status': 'pending'  # Always pending - violations remain pending
+                    }
+                    # Add missing_items field for uniform violations
+                    if missing_items and isinstance(missing_items, list) and len(missing_items) > 0:
+                        history_entry['missing_items'] = missing_items
+                        print(f"✅ Storing missing items in violation history: {missing_items}")
+                        print(f"   - Document ID: {doc_id}")
+                        print(f"   - Violation type: {violation_type}")
+                    elif violation_type == 'uniform_violation':
+                        # For uniform violations, always include missing_items field (even if empty)
+                        history_entry['missing_items'] = []
+                        print(f"⚠️ No missing_items provided for uniform violation - setting to empty list")
+                        print(f"   - Document ID: {doc_id}")
+                    else:
+                        print(f"⚠️ WARNING: No missing_items provided or empty list for violation history")
+                        print(f"   - missing_items value: {missing_items}")
+                        print(f"   - Document ID: {doc_id}")
+                    # Save to violation_history
+                    details_ref.set(history_entry, merge=True)
+                    print(f"✅ Saved violation history document to Firebase: {doc_id}")
+                
+                # Update violation count and main document
                 violation_count = 1
                 if violation_doc.exists:
                     # Update existing violation document
@@ -14501,26 +14800,21 @@ class GuardMainControl:
                         missing_items = []
                         
                         # First, try to get from current requirement checkboxes (guard's manual review)
+                        # CRITICAL: Always use checkbox state if available, even if all are unchecked (all "x")
+                        # The checkbox state represents the guard's current review, which is the most accurate
                         if hasattr(self, 'requirement_checkboxes') and self.requirement_checkboxes:
-                            checked_count = 0
                             for req_name, checkbox_data in self.requirement_checkboxes.items():
                                 if isinstance(checkbox_data, dict) and 'var' in checkbox_data:
                                     var = checkbox_data['var']
                                     if isinstance(var, tk.BooleanVar):
-                                        if var.get():  # Checked = present
-                                            checked_count += 1
-                            
-                            # Only use checkboxes if guard has manually reviewed (checked at least one)
-                            if checked_count > 0:
-                                for req_name, checkbox_data in self.requirement_checkboxes.items():
-                                    if isinstance(checkbox_data, dict) and 'var' in checkbox_data:
-                                        var = checkbox_data['var']
-                                        if isinstance(var, tk.BooleanVar):
-                                            if not var.get():  # Unchecked = missing
-                                                part_name = checkbox_data.get('part', req_name)
-                                                missing_items.append(part_name)
-                                if missing_items:
-                                    print(f"✅ Using current checkbox state for missing_items: {missing_items}")
+                                        if not var.get():  # Unchecked = missing
+                                            part_name = checkbox_data.get('part', req_name)
+                                            missing_items.append(part_name)
+                            if missing_items:
+                                print(f"✅ Using current checkbox state for missing_items: {missing_items}")
+                            elif len(self.requirement_checkboxes) > 0:
+                                # All checkboxes are checked (no missing items) - this is valid
+                                print(f"✅ All checkboxes checked - no missing items")
                         
                         # Fallback: If no checkbox data, use stored violation data
                         if not missing_items or len(missing_items) == 0:
@@ -14637,9 +14931,9 @@ class GuardMainControl:
                         except Exception as e:
                             print(f"⚠️ Warning: Could not verify saved document: {e}")
                         
-                        # Update all violation history entries to "finalized" status and update missing_items
+                        # Update all violation history entries to "pending" status and update missing_items
                         for violation in pending_violations:
-                            # Update history entry status to finalized and missing_items (use current checkbox state)
+                            # Update history entry status to pending and missing_items (use current checkbox state)
                             violation_timestamp = violation.get('timestamp')
                             
                             # Use document ID directly (more reliable than timestamp query)
@@ -14649,8 +14943,8 @@ class GuardMainControl:
                             history_ref = violation_ref.collection('violation_history')
                             history_doc_ref = history_ref.document(doc_id)
                             
-                            # Always update status to finalized and missing_items
-                            update_data = {'status': 'finalized'}
+                            # Always update status to pending and missing_items
+                            update_data = {'status': 'pending'}
                             
                             # CRITICAL: Always update missing_items with the accurate value from checkbox state
                             # Even if it was empty initially, we should update it now with the correct value
@@ -14678,8 +14972,7 @@ class GuardMainControl:
                                         'timestamp': violation_timestamp,
                                         'details': violation.get('details', 'Uniform violation'),
                                         'student_id': student_id,
-                                        'status': 'finalized',
-                                        'rfid': violation.get('rfid', 'unknown'),
+                                        'status': 'pending',
                                         'missing_items': missing_items if missing_items else []
                                     }
                                     history_doc_ref.set(create_data)
@@ -15089,7 +15382,14 @@ class GuardMainControl:
                     # or if detection ended and checkboxes are editable
                     if not (detection_ended and checkboxes_editable):
                         try:
-                            self._update_requirements_status([n.lower() for n in effective])
+                            # Extract class names from strings that may include confidence scores
+                            # e.g., "house shirt (0.85)" -> "house shirt"
+                            clean_names = []
+                            for n in effective:
+                                # Remove confidence scores in parentheses
+                                clean_name = n.split(' (')[0].strip().lower()
+                                clean_names.append(clean_name)
+                            self._update_requirements_status(clean_names)
                         except Exception:
                             pass
                 except Exception:
@@ -15105,6 +15405,19 @@ class GuardMainControl:
     def set_uniform_requirements_by_course(self, course, gender=None):
         """Set uniform requirements based on course and gender."""
         try:
+            # Check if today is Wednesday OR Wednesday mode is manually enabled
+            today = datetime.datetime.now()
+            is_actual_wednesday = today.weekday() == 2
+            is_wednesday = is_actual_wednesday or getattr(self, 'wednesday_mode_enabled', False)
+            
+            if is_wednesday:
+                if self.wednesday_mode_enabled and not is_actual_wednesday:
+                    print(f"🧪 Wednesday Mode: ENABLED (Manual Override - actual day: {today.strftime('%A')})")
+                else:
+                    print(f"📅 Today is Wednesday ({today.strftime('%A, %B %d, %Y')})")
+            else:
+                print(f"📅 Today is {today.strftime('%A')} - Normal uniform mode")
+            
             course_upper = (course or "").upper()
             gender_lower = (gender or "").lower()
             
@@ -15136,6 +15449,15 @@ class GuardMainControl:
             # Get requirements from preset
             self.current_uniform_requirements = list(self.uniform_requirements_presets.get(self.current_uniform_key, []))
             
+            # On Wednesday ONLY, add "others" to the requirements list
+            if is_wednesday:
+                if 'others' not in [r.lower() for r in self.current_uniform_requirements]:
+                    self.current_uniform_requirements.append('others')
+                    print(f"📅 Wednesday: Added 'others' to requirements for house-hawks-2022 detection")
+            else:
+                # NOT Wednesday: Remove "others" if it exists (cleanup)
+                self.current_uniform_requirements = [r for r in self.current_uniform_requirements if r.lower() != 'others']
+            
             # Update requirements frame title
             self.update_requirements_frame_title(course)
             
@@ -15150,19 +15472,8 @@ class GuardMainControl:
         """Update the requirements frame title based on course."""
         try:
             if hasattr(self, 'requirements_frame') and self.requirements_frame:
-                course_upper = (course or "").upper()
-                if "SHS" in course_upper or "SENIOR HIGH" in course_upper:
-                    title = "UNIFORM REQUIREMENTS (SHS)"
-                elif "BSHM" in course_upper or "HOSPITALITY" in course_upper:
-                    title = "UNIFORM REQUIREMENTS (BSHM)"
-                elif "BSCPE" in course_upper:
-                    title = "UNIFORM REQUIREMENTS (BSCPE)"
-                elif "ARTS" in course_upper and "SCIENCE" in course_upper:
-                    title = "UNIFORM REQUIREMENTS (ARTS AND SCIENCE)"
-                elif "TOURISM" in course_upper:
-                    title = "UNIFORM REQUIREMENTS (TOURISM)"
-                else:
-                    title = "UNIFORM REQUIREMENTS"
+                # Always use "UNIFORM REQUIREMENTS" without course suffix
+                title = "UNIFORM REQUIREMENTS"
                 
                 # Update the box frame title (not requirements_frame which is now just a container)
                 if hasattr(self, 'requirements_box_frame') and self.requirements_box_frame:
@@ -15339,8 +15650,40 @@ class GuardMainControl:
         Tracks detection counts and permanently checks requirements after 2 detections.
         Permanent checks remain even when detection stops.
         Handles special cases like BSHM female (rtw pants OR rtw skirt).
+        Handles Wednesday house-hawks-2022 detection.
         """
         try:
+            # Check if today is Wednesday OR Wednesday mode is manually enabled
+            today = datetime.datetime.now()
+            is_actual_wednesday = today.weekday() == 2
+            is_wednesday = is_actual_wednesday or getattr(self, 'wednesday_mode_enabled', False)
+            
+            # Debug: Log all detected class names when Wednesday mode is active
+            if is_wednesday and detected_names_lower:
+                print(f"🔍 Wednesday Mode - Detected classes: {detected_names_lower}")
+            
+            # Check if house-hawks-2022 or any house shirt variant is detected (on Wednesday only)
+            # Try multiple possible class name variations
+            house_hawks_detected = False
+            if is_wednesday:
+                # Check for various possible class names from house shirt.pt model
+                house_shirt_variants = [
+                    'house-hawks-2022',
+                    'house-hawks',
+                    'house shirt',
+                    'house_shirt',
+                    'house-hawks2022',
+                    'househawks',
+                    'househawks-2022'
+                ]
+                
+                for variant in house_shirt_variants:
+                    if any(variant in dn for dn in detected_names_lower):
+                        house_hawks_detected = True
+                        print(f"🏠 House shirt detected on Wednesday! (matched variant: '{variant}')")
+                        print(f"🔍 Full detected names: {detected_names_lower}")
+                        break
+            
             # CRITICAL: If detection has ended (detection_active = False), preserve permanently checked requirements
             # This ensures checkboxes stay checked even after detection stops
             detection_ended = hasattr(self, 'detection_active') and not self.detection_active
@@ -15423,7 +15766,7 @@ class GuardMainControl:
             # Special handling for BSHM female: either rtw pants OR rtw skirt is acceptable
             is_bshm_female = (self.current_uniform_key == 'BSHM_FEMALE')
             is_bshm_male = (self.current_uniform_key == 'BSHM_MALE')
-            pants_or_skirt_required = is_bshm_female and ('rtw pants' in required or 'rtw skirt' in required)
+            pants_or_skirt_required = is_bshm_female and ('rtw pants/rtw skirt' in required or 'rtw pants' in required or 'rtw skirt' in required)
             
             # Validation: Check for incorrect shoe types for BSHM
             # Male should NOT have closed shoes, Female should NOT have black shoes
@@ -15438,21 +15781,37 @@ class GuardMainControl:
                 if black_shoes_detected:
                     print("⚠️ BSHM Female: Incorrect shoe type detected (black shoes). Required: closed shoes")
             
-            # Check current detections and update counts
-            # First, determine which requirements are detected in this frame (once per frame)
+            # Initialize detected_this_frame
             detected_this_frame = set()
+            
+            # Special handling for Wednesday: if house-hawks-2022 is detected, mark "others" as detected
+            if is_wednesday and house_hawks_detected:
+                if 'others' in required:
+                    # Mark "others" as detected in this frame
+                    detected_this_frame.add('others')
+                    # Increment count for "others"
+                    current_count = self._requirement_detection_counts.get('others', 0)
+                    self._requirement_detection_counts['others'] = current_count + 1
+                    # If detected twice, mark as permanently checked
+                    if self._requirement_detection_counts['others'] >= 2:
+                        self._permanently_checked_requirements.add('others')
+                        print(f"✅ Requirement 'others' permanently checked (house-hawks-2022 detected {self._requirement_detection_counts['others']} times)")
+            
+            # Check current detections and update counts for regular requirements
             for req in required:
-                # Special case: For BSHM female, if rtw pants or rtw skirt is detected, mark both as satisfied
-                if pants_or_skirt_required and ('rtw pants' in req or 'rtw skirt' in req):
+                # Skip "others" if already handled by house-hawks-2022 detection above
+                if is_wednesday and req == 'others':
+                    continue
+                
+                # Special case: For BSHM female, if rtw pants/rtw skirt is required, check if either pants or skirt is detected
+                if pants_or_skirt_required and req == 'rtw pants/rtw skirt':
                     # Check if either pants or skirt is detected
                     pants_detected = any('rtw pants' in dn or 'pants' in dn for dn in filtered_detections)
                     skirt_detected = any('rtw skirt' in dn or 'skirt' in dn for dn in filtered_detections)
                     if pants_detected or skirt_detected:
-                        # Mark both as detected (even though only one may actually be detected)
-                        if 'rtw pants' in required:
-                            detected_this_frame.add('rtw pants')
-                        if 'rtw skirt' in required:
-                            detected_this_frame.add('rtw skirt')
+                        # Mark the combined requirement as detected
+                        detected_this_frame.add('rtw pants/rtw skirt')
+                        print(f"🔍 Requirement 'rtw pants/rtw skirt' detected (pants: {pants_detected}, skirt: {skirt_detected})")
                 else:
                     # Normal detection check (substring match)
                     # Check if requirement name appears in any detected class name
@@ -15474,14 +15833,8 @@ class GuardMainControl:
                     self._permanently_checked_requirements.add(req)
                     print(f"✅ Requirement '{req}' permanently checked (detected {self._requirement_detection_counts[req]} times)")
                     
-                # Special case: For BSHM female, if one is permanently checked, mark both
-                if pants_or_skirt_required:
-                    if req == 'rtw pants' and req in self._permanently_checked_requirements:
-                        if 'rtw skirt' in required:
-                            self._permanently_checked_requirements.add('rtw skirt')
-                    elif req == 'rtw skirt' and req in self._permanently_checked_requirements:
-                        if 'rtw pants' in required:
-                            self._permanently_checked_requirements.add('rtw pants')
+                # Special case: For BSHM female, if rtw pants/rtw skirt is permanently checked, it's already handled
+                # (No need for separate handling since it's now a single combined requirement)
             
             # Include in present set if currently detected OR permanently checked
             # For BSHM female pants/skirt, check if either is detected/permanent
@@ -15489,12 +15842,18 @@ class GuardMainControl:
                 is_detected = req in detected_this_frame
                 is_permanent = req in self._permanently_checked_requirements
                 
-                # Special handling for BSHM female pants/skirt
-                if pants_or_skirt_required and ('rtw pants' in req or 'rtw skirt' in req):
+                # Special handling for Wednesday "others" checkbox
+                if is_wednesday and req == 'others':
+                    # Check if house-hawks-2022 is detected or "others" is permanently checked
+                    if house_hawks_detected or is_permanent:
+                        present.add(req)
+                # Special handling for BSHM female pants/skirt (combined requirement)
+                elif pants_or_skirt_required and req == 'rtw pants/rtw skirt':
                     # Check if either pants or skirt is detected/permanent
-                    pants_det = 'rtw pants' in detected_this_frame or 'rtw pants' in self._permanently_checked_requirements
-                    skirt_det = 'rtw skirt' in detected_this_frame or 'rtw skirt' in self._permanently_checked_requirements
-                    if pants_det or skirt_det:
+                    pants_det = any('rtw pants' in dn or 'pants' in dn for dn in filtered_detections)
+                    skirt_det = any('rtw skirt' in dn or 'skirt' in dn for dn in filtered_detections)
+                    is_permanent = 'rtw pants/rtw skirt' in self._permanently_checked_requirements
+                    if pants_det or skirt_det or is_permanent:
                         present.add(req)
                 elif is_detected or is_permanent:
                     present.add(req)
@@ -15508,44 +15867,92 @@ class GuardMainControl:
                         var = self.requirement_checkboxes[key]['var']
                         checkbox_widget = self.requirement_checkbox_widgets.get(key)
                         
-                        # Check if requirement is permanently checked OR currently detected
-                        is_permanently_checked = key in self._permanently_checked_requirements
-                        is_currently_detected = key in present
-                        
-                        # Update checkbox state - checked if permanently checked OR currently detected
-                        if is_permanently_checked or is_currently_detected:
-                            # Detected or permanently checked - check the checkbox (no X mark)
-                            var.set(True)
-                            if checkbox_widget:
-                                checkbox_widget.config(text=part)
+                        # Special handling for "others" on Wednesday
+                        if is_wednesday and key == 'others':
+                            if house_hawks_detected or key in self._permanently_checked_requirements:
+                                var.set(True)
+                                if checkbox_widget:
+                                    checkbox_widget.config(text=part)
+                            else:
+                                var.set(False)
+                                if checkbox_widget:
+                                    checkbox_widget.config(text=f"✗ {part}")
                         else:
-                            # Not detected and not permanently checked - uncheck the checkbox (X mark)
-                            var.set(False)
-                            if checkbox_widget:
-                                checkbox_widget.config(text=f"✗ {part}")
+                            # Regular requirement handling
+                            is_permanently_checked = key in self._permanently_checked_requirements
+                            is_currently_detected = key in present
+                            
+                            # Update checkbox state - checked if permanently checked OR currently detected
+                            if is_permanently_checked or is_currently_detected:
+                                # Detected or permanently checked - check the checkbox (no X mark)
+                                var.set(True)
+                                if checkbox_widget:
+                                    checkbox_widget.config(text=part)
+                            else:
+                                # Not detected and not permanently checked - uncheck the checkbox (X mark)
+                                var.set(False)
+                                if checkbox_widget:
+                                    checkbox_widget.config(text=f"✗ {part}")
 
-            # Update status label
-            if len(present) == len(required) and required:
-                self.requirements_status_label.config(text="Complete uniform", fg='#059669')
-                # Check for early completion - all requirements detected
-                if not self.uniform_detection_complete:
-                    self.uniform_detection_complete = True
-                    print(f"✅ All uniform requirements detected - timer will stop")
-                    # CRITICAL: Mark ALL requirements that have been detected at least once as permanently checked
-                    # This ensures all detected requirements stay checked even after detection stops
-                    if not hasattr(self, '_permanently_checked_requirements'):
-                        self._permanently_checked_requirements = set()
-                    # Add all requirements that have been detected (count > 0) to permanently checked
-                    for req in required:
-                        # Check if requirement was detected at least once
-                        detection_count = self._requirement_detection_counts.get(req, 0)
-                        if detection_count > 0 or req in present:
-                            self._permanently_checked_requirements.add(req)
-                            print(f"✅ Requirement '{req}' marked as permanently checked (complete uniform, detected {detection_count} times)")
-                    # Handle complete uniform - record entry and stop detection
-                    self._handle_complete_uniform_detected()
+            # Update status label and check for completion
+            # Wednesday special logic: Complete if ALL original requirements OR house-hawks-2022 detected
+            if is_wednesday:
+                # Get original requirements (excluding "others" which is added for Wednesday)
+                original_required = [r for r in required if r != 'others']
+                original_present = [p for p in present if p != 'others']
+                
+                # Check if house-hawks-2022 is detected
+                house_hawks_permanent = 'others' in self._permanently_checked_requirements
+                house_hawks_complete = house_hawks_detected or house_hawks_permanent
+                
+                # Complete if: (all original requirements detected) OR (house-hawks-2022 detected)
+                all_original_complete = len(original_present) == len(original_required) and original_required
+                
+                if all_original_complete or house_hawks_complete:
+                    self.requirements_status_label.config(text="Complete uniform", fg='#059669')
+                    if not self.uniform_detection_complete:
+                        self.uniform_detection_complete = True
+                        if house_hawks_complete and all_original_complete:
+                            print(f"✅ Both conditions met: All original requirements AND house-hawks-2022 detected - uniform complete (Wednesday)")
+                        elif house_hawks_complete:
+                            print(f"✅ House-hawks-2022 detected - uniform complete (Wednesday mode, some original requirements may be missing)")
+                        else:
+                            print(f"✅ All original uniform requirements detected - uniform complete (Wednesday mode)")
+                        # Mark detected requirements as permanently checked
+                        if not hasattr(self, '_permanently_checked_requirements'):
+                            self._permanently_checked_requirements = set()
+                        for req in required:
+                            detection_count = self._requirement_detection_counts.get(req, 0)
+                            if detection_count > 0 or req in present:
+                                self._permanently_checked_requirements.add(req)
+                                print(f"✅ Requirement '{req}' marked as permanently checked (detected {detection_count} times)")
+                        # Handle complete uniform - record entry and stop detection
+                        self._handle_complete_uniform_detected()
+                else:
+                    self.requirements_status_label.config(text="Incomplete uniform", fg='#dc2626')
             else:
-                self.requirements_status_label.config(text="Incomplete uniform", fg='#dc2626')
+                # Normal (non-Wednesday) logic: all requirements must be detected
+                if len(present) == len(required) and required:
+                    self.requirements_status_label.config(text="Complete uniform", fg='#059669')
+                    # Check for early completion - all requirements detected
+                    if not self.uniform_detection_complete:
+                        self.uniform_detection_complete = True
+                        print(f"✅ All uniform requirements detected - timer will stop")
+                        # CRITICAL: Mark ALL requirements that have been detected at least once as permanently checked
+                        # This ensures all detected requirements stay checked even after detection stops
+                        if not hasattr(self, '_permanently_checked_requirements'):
+                            self._permanently_checked_requirements = set()
+                        # Add all requirements that have been detected (count > 0) to permanently checked
+                        for req in required:
+                            # Check if requirement was detected at least once
+                            detection_count = self._requirement_detection_counts.get(req, 0)
+                            if detection_count > 0 or req in present:
+                                self._permanently_checked_requirements.add(req)
+                                print(f"✅ Requirement '{req}' marked as permanently checked (complete uniform, detected {detection_count} times)")
+                        # Handle complete uniform - record entry and stop detection
+                        self._handle_complete_uniform_detected()
+                else:
+                    self.requirements_status_label.config(text="Incomplete uniform", fg='#dc2626')
         except Exception:
             pass
 
@@ -15581,6 +15988,19 @@ class GuardMainControl:
                 # If 15 seconds elapsed and uniform not complete
                 if elapsed >= self.uniform_detection_timer_duration:
                     print(f"⏱️ 15-second timer expired - uniform incomplete")
+                    # CRITICAL: Check if DENY was already clicked - if so, skip timeout handler
+                    # This prevents the error "missing student information" when detection ends after DENY
+                    if hasattr(self, 'denied_button_clicked') and self.denied_button_clicked:
+                        print(f"✅ DENY was already clicked - skipping timeout handler to prevent error")
+                        # Stop detection stream to remove bounding boxes
+                        if hasattr(self, 'external_detection_stop_event') and self.external_detection_stop_event:
+                            self.external_detection_stop_event.set()
+                            print("🛑 Detection stream stopped - bounding boxes will disappear")
+                        # Clear timer variables without calling timeout handler
+                        self.current_student_info_for_timer = None
+                        self.current_rfid_for_timer = None
+                        break
+                    
                     # Stop detection stream to remove bounding boxes
                     if hasattr(self, 'external_detection_stop_event') and self.external_detection_stop_event:
                         self.external_detection_stop_event.set()
@@ -15602,6 +16022,16 @@ class GuardMainControl:
     def _handle_incomplete_uniform_timeout(self, student_info):
         """Handle incomplete uniform after 15-second timer expires."""
         try:
+            # CRITICAL: Check if DENY was already clicked - if so, skip processing to prevent error
+            if hasattr(self, 'denied_button_clicked') and self.denied_button_clicked:
+                print(f"✅ DENY was already clicked - skipping incomplete uniform timeout handler to prevent error")
+                return
+            
+            # CRITICAL: Validate student_info is available before processing
+            if not student_info:
+                print(f"⚠️ WARNING: student_info is None in timeout handler - skipping to prevent error")
+                return
+            
             print(f"⛔ Handling incomplete uniform timeout for: {student_info.get('name', 'Unknown')}")
             print(f"🔍 DEBUG: student_info keys: {list(student_info.keys()) if student_info else 'None'}")
             print(f"🔍 DEBUG: student_info rfid: {student_info.get('rfid', 'NOT FOUND')}")
@@ -15837,26 +16267,29 @@ class GuardMainControl:
                         print(f"⚠️ Warning: Could not get missing items from checkboxes: {e}")
                         missing_items = []
                     
-                    violation_details = "Uniform incomplete after 15-second timeout - required uniform parts not detected"
+                    violation_details = "required uniform parts not detected"
                     if missing_items and len(missing_items) > 0:
                         violation_details += f" - Missing: {', '.join(missing_items)}"
                     
-                    # Save as pending (is_final=False) - will be finalized when student exits/gives up
-                    self.save_student_violation_to_firebase(
-                        student_id=student_id,
-                        violation_type='uniform_violation',
-                        timestamp=current_time,
-                        student_info=student_info,
-                        violation_details=violation_details,
-                        is_final=False,  # Pending until student gives up
-                        rfid=rfid_to_use,
-                        missing_items=missing_items  # Pass missing items list
-                    )
-                    print(f"SUCCESS: Uniform violation (timeout) saved as PENDING for {student_info.get('name', 'Unknown')}")
+                    # CRITICAL: Store violation in session tracking ONLY (NOT saved to Firebase yet)
+                    # Violation will only be saved to Firebase when ACCESS GRANTED is clicked
+                    if rfid_to_use not in self.active_session_violations:
+                        self.active_session_violations[rfid_to_use] = []
+                    violation_entry = {
+                        'student_id': student_id,
+                        'violation_type': 'uniform_violation',
+                        'timestamp': current_time,
+                        'details': violation_details,
+                        'student_info': student_info,
+                        'missing_items': missing_items if missing_items else []
+                    }
+                    self.active_session_violations[rfid_to_use].append(violation_entry)
+                    print(f"✅ Uniform violation (timeout) stored in session tracking (pending ACCESS GRANTED confirmation)")
+                    print(f"   - Will be saved to Firebase only when ACCESS GRANTED is clicked")
                 else:
-                    print(f"WARNING: Cannot save violation - Student ID not found in student_info")
+                    print(f"WARNING: Cannot store violation - Student ID not found in student_info")
             except Exception as e:
-                print(f"WARNING: Failed to save uniform violation (timeout) to Firebase: {e}")
+                print(f"WARNING: Failed to store uniform violation (timeout) in session tracking: {e}")
             
             # Restore guard camera feed (will happen in finally block of _run_stream)
             
@@ -16249,7 +16682,7 @@ class GuardMainControl:
             self.record_complete_uniform_entry(rfid, student_info)
             
             # Open gate (same behavior as automatic complete uniform)
-            self.open_gate()
+            self.open_gate(direction="entry")
             
             # Update main screen
             if self.main_screen_window and self.main_screen_window.winfo_exists():
@@ -16532,7 +16965,8 @@ class GuardMainControl:
             cursor='hand2',
             activebackground='#b91c1c',
             activeforeground='white',
-            command=self.handle_interface_deny
+            command=self.handle_interface_deny,
+            state=tk.DISABLED  # Disabled by default on UI startup
         )
         self.deny_button.pack(side=tk.LEFT, padx=(2, 0), fill=tk.X, expand=True)
         
@@ -16627,6 +17061,17 @@ class GuardMainControl:
     def handle_interface_approve(self):
         """Handle approve button press from interface"""
         try:
+            # CRITICAL: Check if button is actually enabled before processing
+            if hasattr(self, 'approve_button') and self.approve_button:
+                try:
+                    button_state = self.approve_button.cget('state')
+                    if button_state == tk.DISABLED:
+                        print(f"⚠️ WARNING: ACCESS GRANTED button is disabled - ignoring click")
+                        return
+                except Exception as e:
+                    print(f"⚠️ WARNING: Could not check button state: {e}")
+            
+            print(f"✅ ACCESS GRANTED button clicked - processing...")
             # Check if DENIED was clicked (either complete or incomplete uniform scenario)
             is_denied_clicked_scenario = (
                 hasattr(self, 'denied_button_clicked') and 
@@ -16664,7 +17109,25 @@ class GuardMainControl:
                 student_info = self.approved_violation_student_info
                 current_rfid = self.approved_violation_rfid
                 
+                # CRITICAL: Try multiple fallback sources if student_info is missing
+                if not current_rfid and hasattr(self, 'current_rfid_for_timer'):
+                    current_rfid = self.current_rfid_for_timer
+                
+                if not student_info and current_rfid:
+                    student_info = self.get_student_info_by_rfid(current_rfid)
+                
+                if not student_info and hasattr(self, 'current_student_info_for_timer'):
+                    student_info = self.current_student_info_for_timer
+                    if student_info and not current_rfid:
+                        current_rfid = student_info.get('rfid')
+                
                 if not current_rfid or not student_info:
+                    # CRITICAL: If DENY was clicked and detection ended, don't show error - just return silently
+                    # The student info might be temporarily unavailable when detection ends
+                    if hasattr(self, 'denied_button_clicked') and self.denied_button_clicked:
+                        if hasattr(self, 'detection_active') and not self.detection_active:
+                            print(f"⚠️ WARNING: Cannot process APPROVE - missing RFID or student info, but DENY was clicked and detection ended - returning silently")
+                            return
                     print(f"⚠️ WARNING: Cannot process APPROVE - missing RFID or student info")
                     messagebox.showerror("Error", "Cannot process approve - missing student information")
                     return
@@ -16691,7 +17154,7 @@ class GuardMainControl:
                 self.record_complete_uniform_entry(current_rfid, student_info)
                 
                 # Open gate
-                self.open_gate()
+                self.open_gate(direction="entry")
                 
                 # Update gate status
                 self.gate_status_label.config(text="🔓 Gate: Unlocked", fg='#10b981')
@@ -16763,7 +17226,19 @@ class GuardMainControl:
                 if not student_info and current_rfid:
                     student_info = self.get_student_info_by_rfid(current_rfid)
                 
+                # CRITICAL: Try additional fallback sources
+                if not student_info and hasattr(self, 'current_student_info_for_timer'):
+                    student_info = self.current_student_info_for_timer
+                    if student_info and not current_rfid:
+                        current_rfid = student_info.get('rfid')
+                
                 if not current_rfid or not student_info:
+                    # CRITICAL: If DENY was clicked and detection ended, don't show error - just return silently
+                    # The student info might be temporarily unavailable when detection ends
+                    if hasattr(self, 'denied_button_clicked') and self.denied_button_clicked:
+                        if hasattr(self, 'detection_active') and not self.detection_active:
+                            print(f"⚠️ WARNING: Cannot process APPROVE - missing RFID or student info, but DENY was clicked and detection ended - returning silently")
+                            return
                     print(f"⚠️ WARNING: Cannot process APPROVE - missing RFID or student info")
                     messagebox.showerror("Error", "Cannot process approve - missing student information")
                     return
@@ -16848,7 +17323,7 @@ class GuardMainControl:
                 self.send_arduino_command("APPROVE")
                 
                 # Open gate
-                self.open_gate()
+                self.open_gate(direction="entry")
                 
                 # Update gate status
                 self.gate_status_label.config(text="🔓 Gate: Unlocked", fg='#10b981')
@@ -16885,7 +17360,19 @@ class GuardMainControl:
                 if not student_info and current_rfid:
                     student_info = self.get_student_info_by_rfid(current_rfid)
                 
+                # CRITICAL: Try additional fallback sources
+                if not student_info and hasattr(self, 'current_student_info_for_timer'):
+                    student_info = self.current_student_info_for_timer
+                    if student_info and not current_rfid:
+                        current_rfid = student_info.get('rfid')
+                
                 if not current_rfid or not student_info:
+                    # CRITICAL: If DENY was clicked and detection ended, don't show error - just return silently
+                    # The student info might be temporarily unavailable when detection ends
+                    if hasattr(self, 'denied_button_clicked') and self.denied_button_clicked:
+                        if hasattr(self, 'detection_active') and not self.detection_active:
+                            print(f"⚠️ WARNING: Cannot process APPROVE - missing RFID or student info, but DENY was clicked and detection ended - returning silently")
+                            return
                     print(f"⚠️ WARNING: Cannot process APPROVE - missing RFID or student info")
                     messagebox.showerror("Error", "Cannot process approve - missing student information")
                     return
@@ -16989,7 +17476,7 @@ class GuardMainControl:
                 self.send_arduino_command("APPROVE")
                 
                 # Open gate
-                self.open_gate()
+                self.open_gate(direction="entry")
                 
                 # Update gate status
                 self.gate_status_label.config(text="🔓 Gate: Unlocked", fg='#10b981')
@@ -17115,7 +17602,7 @@ class GuardMainControl:
                 self.send_arduino_command("APPROVE")
                 
                 # Open gate
-                self.open_gate()
+                self.open_gate(direction="entry")
                 
                 # Update gate status
                 self.gate_status_label.config(text="🔓 Gate: Unlocked", fg='#10b981')
@@ -17360,8 +17847,20 @@ class GuardMainControl:
             if not student_info and current_rfid:
                 student_info = self.get_student_info_by_rfid(current_rfid)
             
+            # CRITICAL: Try additional fallback sources
+            if not student_info and hasattr(self, 'current_student_info_for_timer'):
+                student_info = self.current_student_info_for_timer
+                if student_info and not current_rfid:
+                    current_rfid = student_info.get('rfid')
+            
             # Check if we have student info and RFID to proceed
             if not current_rfid or not student_info:
+                # CRITICAL: If DENY was clicked and detection ended, don't show error - just return silently
+                # The student info might be temporarily unavailable when detection ends
+                if hasattr(self, 'denied_button_clicked') and self.denied_button_clicked:
+                    if hasattr(self, 'detection_active') and not self.detection_active:
+                        print(f"⚠️ WARNING: Cannot process CANCEL - missing RFID or student info, but DENY was clicked and detection ended - returning silently")
+                        return
                 print(f"⚠️ WARNING: Cannot process CANCEL - missing RFID or student info")
                 messagebox.showerror("Error", "Cannot process cancel - missing student information")
                 return
@@ -17394,7 +17893,7 @@ class GuardMainControl:
             self.record_complete_uniform_entry(current_rfid, student_info)
             
             # Open gate (same as complete uniform)
-            self.open_gate()
+            self.open_gate(direction="entry")
             
             # Update gate status
             self.gate_status_label.config(text="🔓 Gate: Unlocked", fg='#10b981')
@@ -17524,12 +18023,6 @@ class GuardMainControl:
                     if hasattr(self, 'cancel_button') and self.cancel_button:
                         self.cancel_button.config(state=tk.NORMAL)
                 
-                # Send deny command to Arduino (keep gate locked)
-                self.send_arduino_command("DENY")
-                
-                # Update gate status
-                self.gate_status_label.config(text="🔒 Gate: Locked (Pending Decision)", fg='#f59e0b')
-                
                 # Get current student info to display HOLD status
                 student_info = None
                 current_rfid = None
@@ -17554,6 +18047,12 @@ class GuardMainControl:
                 
                 if not student_info and current_rfid:
                     student_info = self.get_student_info_by_rfid(current_rfid)
+                
+                # CRITICAL: When DENIED is clicked, ALWAYS lock the gate regardless of previous state
+                # Even if entry was already granted (complete uniform), clicking DENIED should lock the gate
+                print("⚠️ DENIED button clicked - locking gate (even if previously unlocked)")
+                self.send_arduino_command("DENY")  # This sends "hold" to Arduino, which locks the gate
+                self.gate_status_label.config(text="🔒 Gate: Locked (Pending Decision)", fg='#f59e0b')
                 
                 # CRITICAL: Ensure Student Number is present (not RFID) for HOLD status display
                 # Use the same logic as incomplete uniform to get student number from Firebase
@@ -17694,7 +18193,19 @@ class GuardMainControl:
             if not student_info and current_rfid:
                 student_info = self.get_student_info_by_rfid(current_rfid)
             
+            # CRITICAL: Try additional fallback sources
+            if not student_info and hasattr(self, 'current_student_info_for_timer'):
+                student_info = self.current_student_info_for_timer
+                if student_info and not current_rfid:
+                    current_rfid = student_info.get('rfid')
+            
             if not current_rfid or not student_info:
+                # CRITICAL: If DENY was clicked and detection ended, don't show error - just return silently
+                # The student info might be temporarily unavailable when detection ends
+                if hasattr(self, 'denied_button_clicked') and self.denied_button_clicked:
+                    if hasattr(self, 'detection_active') and not self.detection_active:
+                        print(f"⚠️ WARNING: Cannot process GRANTED - missing RFID or student info, but DENY was clicked and detection ended - returning silently")
+                        return
                 print(f"⚠️ WARNING: Cannot process GRANTED - missing RFID or student info")
                 messagebox.showerror("Error", "Cannot process granted - missing student information")
                 return
@@ -17791,7 +18302,7 @@ class GuardMainControl:
             self.record_complete_uniform_entry(current_rfid, student_info)
             
             # Open gate
-            self.open_gate()
+            self.open_gate(direction="entry")
             
             # Update gate status
             self.gate_status_label.config(text="🔓 Gate: Unlocked", fg='#10b981')
@@ -18389,9 +18900,9 @@ class GuardMainControl:
             for widget in self.person_display_frame.winfo_children():
                 widget.destroy()
             
-            # Create top container (75% height) - Picture and Information panels
-            top_container = tk.Frame(self.person_display_frame, bg='#ffffff')
-            top_container.pack(fill=tk.BOTH, expand=True, pady=(0, 5))
+            # Create top container (75% height) - Single frame with vertical layout
+            top_container = tk.Frame(self.person_display_frame, bg='#ffffff', relief='solid', bd=1)
+            top_container.pack(fill=tk.BOTH, expand=True, pady=(0, 5), padx=10)
             
             # Status indicator - For students, show DETECTING during detection, ENTRY only after complete uniform
             status_text = person_info.get('status', 'DETECTING')
@@ -18506,10 +19017,11 @@ class GuardMainControl:
                     status_color = '#f59e0b'  # Orange/amber for hold status
                     print(f"✅ HOLD status detected - displaying HOLD status (priority override)")
             
-            # Create left panel (Picture) - 66% width
-            picture_frame = tk.Frame(top_container, bg='#ffffff', relief='solid', bd=1)
-            picture_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(10, 5), pady=10)
+            # Create picture frame at top (vertical layout) - no border
+            picture_frame = tk.Frame(top_container, bg='#ffffff', relief='flat', bd=0)
+            picture_frame.pack(fill=tk.X, padx=0, pady=(10, 0))  # Add top padding to move picture down
             picture_frame.pack_propagate(False)
+            picture_frame.config(height=300)  # Set fixed height for picture area
             
             # Load and get image path for dynamic resizing
             person_type = person_info.get('type', '').lower()
@@ -18532,7 +19044,12 @@ class GuardMainControl:
                         potential_path = os.path.join(image_folder, f"{rfid}{ext}")
                         if os.path.exists(potential_path):
                             image_path = potential_path
+                            print(f"✅ Found image: {image_path}")
                             break
+                    if not image_path:
+                        print(f"⚠️ Image not found for {person_type} with RFID {rfid} in {image_folder}/")
+                else:
+                    print(f"⚠️ No image folder for person type: {person_type}")
             
             if image_path and os.path.exists(image_path):
                 # Use Canvas for better image scaling and filling
@@ -18548,10 +19065,18 @@ class GuardMainControl:
                 
                 # Function to resize and center image when canvas is resized
                 def resize_image(event=None):
-                    canvas_width = image_canvas.winfo_width()
-                    canvas_height = image_canvas.winfo_height()
-                    if canvas_width > 1 and canvas_height > 1:  # Canvas must be visible
-                        try:
+                    try:
+                        # Force update to get actual canvas size
+                        image_canvas.update_idletasks()
+                        canvas_width = image_canvas.winfo_width()
+                        canvas_height = image_canvas.winfo_height()
+                        
+                        # If canvas not yet rendered, use frame size as fallback
+                        if canvas_width <= 1 or canvas_height <= 1:
+                            canvas_width = picture_frame.winfo_width()
+                            canvas_height = picture_frame.winfo_height()
+                        
+                        if canvas_width > 1 and canvas_height > 1:  # Canvas must be visible
                             image_canvas.delete("all")
                             # Load original image
                             original_img = Image.open(image_canvas.image_path)
@@ -18562,8 +19087,8 @@ class GuardMainControl:
                             # Calculate scale to fill the box with a slight margin
                             scale_x = canvas_width / img_width
                             scale_y = canvas_height / img_height
-                            # Use max to fill the box, then shrink by 10% to add a small margin
-                            scale = max(scale_x, scale_y) * 0.90
+                            # Use max to fill the box, then shrink by 35% to make image smaller
+                            scale = max(scale_x, scale_y) * 0.65
                             
                             new_width = int(img_width * scale)
                             new_height = int(img_height * scale)
@@ -18572,19 +19097,27 @@ class GuardMainControl:
                             resized_img_pil = original_img.resize((new_width, new_height), Image.Resampling.LANCZOS)
                             resized_img = ImageTk.PhotoImage(resized_img_pil)
                             
-                            # Center the image
+                            # Center the image horizontally, but position it slightly lower vertically
                             x = canvas_width // 2
-                            y = canvas_height // 2
+                            y = canvas_height // 2 + 15  # Move image down by 15 pixels
                             
                             image_canvas.create_image(x, y, image=resized_img, anchor='center')
                             image_canvas.image = resized_img  # Keep reference to prevent garbage collection
-                        except Exception as e:
-                            print(f"⚠️ Error resizing image: {e}")
+                            print(f"✅ Image displayed: {image_path} at size {new_width}x{new_height}")
+                        else:
+                            # Retry after a delay if canvas not ready
+                            image_canvas.after(200, resize_image)
+                    except Exception as e:
+                        print(f"⚠️ Error resizing image: {e}")
+                        import traceback
+                        traceback.print_exc()
                 
                 # Bind resize event
                 image_canvas.bind('<Configure>', resize_image)
-                # Trigger initial resize after a short delay to ensure canvas is rendered
+                # Trigger initial resize with multiple attempts to ensure it loads
                 image_canvas.after(100, resize_image)
+                image_canvas.after(300, resize_image)
+                image_canvas.after(500, resize_image)
             else:
                 # Show blank/empty placeholder when no image
                 placeholder_label = tk.Label(
@@ -18596,14 +19129,9 @@ class GuardMainControl:
                 )
                 placeholder_label.pack(expand=True)
             
-            # Create right panel (Information) - 33% width
-            info_frame = tk.Frame(top_container, bg='#ffffff', relief='solid', bd=1)
-            info_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(5, 10), pady=10)
-            info_frame.pack_propagate(False)
-            
-            # Status indicator
-            status_frame = tk.Frame(info_frame, bg=status_color, height=60)
-            status_frame.pack(fill=tk.X, padx=10, pady=(10, 10))
+            # Status indicator banner (middle section)
+            status_frame = tk.Frame(top_container, bg=status_color, height=60)
+            status_frame.pack(fill=tk.X, padx=0, pady=(0, 0))
             status_frame.pack_propagate(False)
             
             status_label = tk.Label(
@@ -18615,9 +19143,9 @@ class GuardMainControl:
             )
             status_label.pack(expand=True)
             
-            # Person details
-            details_frame = tk.Frame(info_frame, bg='#ffffff')
-            details_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+            # Person details (bottom section)
+            details_frame = tk.Frame(top_container, bg='#ffffff')
+            details_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=(10, 5))  # Reduce bottom padding
             
             # Name - strip whitespace
             name_val = person_info.get('name', 'Unknown')
@@ -18628,7 +19156,8 @@ class GuardMainControl:
                 text=name_val,
                 font=('Arial', 28, 'bold'),
                 fg='#1e3a8a',
-                bg='#ffffff'
+                bg='#ffffff',
+                anchor='center'
             )
             name_label.pack(pady=(0, 15))
             
@@ -18708,7 +19237,8 @@ class GuardMainControl:
                 text=f"ID: {display_id}",
                 font=('Arial', 20, 'bold'),
                 fg='#374151',
-                bg='#ffffff'
+                bg='#ffffff',
+                anchor='center'
             )
             id_label.pack(pady=(0, 10))
             
@@ -18722,7 +19252,8 @@ class GuardMainControl:
                     text=f"Department: {course_val}",
                     font=('Arial', 18, 'bold'),
                     fg='#3b82f6',
-                    bg='#ffffff'
+                    bg='#ffffff',
+                    anchor='center'
                 )
                 course_label.pack(pady=(0, 5))
                 
@@ -18734,7 +19265,8 @@ class GuardMainControl:
                     text=f"Gender: {gender_val}",
                     font=('Arial', 18, 'bold'),
                     fg='#3b82f6',
-                    bg='#ffffff'
+                    bg='#ffffff',
+                    anchor='center'
                 )
                 gender_label.pack(pady=(0, 5))
             
@@ -18744,9 +19276,10 @@ class GuardMainControl:
                 text=f"Time: {person_info['timestamp']}",
                 font=('Arial', 16, 'bold'),
                 fg='#1e3a8a',
-                bg='#ffffff'
+                bg='#ffffff',
+                anchor='center'
             )
-            time_label.pack(pady=(20, 0))
+            time_label.pack(pady=(15, 5))  # Reduced top padding and added small bottom padding
             
             # Note: Activity Log is now persistent and created in create_main_screen_content()
             # It won't be destroyed when returning to standby mode
@@ -19529,6 +20062,48 @@ class GuardMainControl:
         """Get the appropriate model path for a person based on their type and gender"""
         import os
         try:
+            # Check if today is Wednesday OR Wednesday mode is manually enabled
+            today = datetime.datetime.now()
+            is_actual_wednesday = today.weekday() == 2
+            is_wednesday = is_actual_wednesday or getattr(self, 'wednesday_mode_enabled', False)
+            
+            if is_wednesday:
+                if self.wednesday_mode_enabled and not is_actual_wednesday:
+                    print(f"🧪 Wednesday Mode: Using house shirt model (Manual Override)")
+                else:
+                    print(f"📅 Today is Wednesday - Using house shirt model")
+                model_path = 'house shirt.pt'
+                # Verify model file exists
+                script_dir = os.path.dirname(os.path.abspath(__file__))
+                full_path = os.path.join(script_dir, model_path)
+                full_path = os.path.normpath(full_path)
+                if os.path.exists(full_path):
+                    print(f"✅ House shirt model file found: {model_path}")
+                    print(f"📁 Full path: {full_path}")
+                    # Log model file size for verification
+                    try:
+                        file_size = os.path.getsize(full_path)
+                        print(f"📊 Model file size: {file_size / (1024*1024):.2f} MB")
+                    except Exception:
+                        pass
+                    return model_path
+                else:
+                    print(f"⚠️ House shirt model not found at: {full_path}")
+                    print(f"📁 Script directory: {script_dir}")
+                    # List available .pt files for debugging
+                    try:
+                        pt_files = [f for f in os.listdir(script_dir) if f.endswith('.pt')]
+                        if pt_files:
+                            print(f"📋 Available .pt files in directory:")
+                            for f in pt_files:
+                                print(f"   - {f}")
+                        else:
+                            print(f"⚠️ No .pt files found in directory")
+                    except Exception as e:
+                        print(f"⚠️ Could not list directory contents: {e}")
+                    print(f"⚠️ House shirt model not found, falling back to regular model")
+                    # Continue with normal logic below
+            
             model_path = None
             if person_type.lower() == 'student':
                 # Get student info to determine gender
@@ -19854,10 +20429,72 @@ once camera is fully initialized"""
         print("🛑 Detection system stopped - Camera closed and returned to standby")
     
     def add_activity_log(self, message):
-        """Add message to activity log"""
+        """Add message to activity log - simplified to only show entry/exit/hold with person name"""
         try:
+            # Filter to only show entry, exit, hold messages with person names
+            message_lower = message.lower()
+            should_log = False
+            simplified_message = message
+            
+            # Check if message contains entry/exit/hold keywords
+            if any(keyword in message_lower for keyword in ['entry', 'exit', 'hold', 'denied']):
+                # Extract person name if available
+                import re
+                # Try to extract name from common patterns
+                name_patterns = [
+                    r'entry.*?[-:]\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)',
+                    r'exit.*?[-:]\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)',
+                    r'hold.*?[-:]\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)',
+                    r'denied.*?[-:]\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)',
+                    r'([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*).*?(?:entry|exit|hold)',
+                ]
+                
+                person_name = None
+                for pattern in name_patterns:
+                    match = re.search(pattern, message, re.IGNORECASE)
+                    if match:
+                        person_name = match.group(1)
+                        break
+                
+                # If no name found, try to extract from student info patterns
+                if not person_name:
+                    if 'student' in message_lower or 'teacher' in message_lower or 'visitor' in message_lower:
+                        # Try to find name after these keywords
+                        name_match = re.search(r'(?:student|teacher|visitor)[\s:]+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)', message, re.IGNORECASE)
+                        if name_match:
+                            person_name = name_match.group(1)
+                
+                # Determine action type
+                if 'entry' in message_lower or 'time-in' in message_lower:
+                    action = 'ENTRY'
+                    should_log = True
+                elif 'exit' in message_lower or 'time-out' in message_lower:
+                    action = 'EXIT'
+                    should_log = True
+                elif 'hold' in message_lower or 'pending' in message_lower:
+                    action = 'HOLD'
+                    should_log = True
+                elif 'denied' in message_lower:
+                    action = 'DENIED'
+                    should_log = True
+                else:
+                    should_log = False
+                
+                # Create simplified message
+                if should_log and person_name:
+                    simplified_message = f"{action} - {person_name}"
+                elif should_log:
+                    simplified_message = action
+                else:
+                    # Don't log if it doesn't match our criteria
+                    return
+            
+            # Only log if it matches our criteria
+            if not should_log:
+                return
+            
             timestamp = datetime.now().strftime("%H:%M:%S")
-            log_entry = f"[{timestamp}] {message}\n"
+            log_entry = f"[{timestamp}] {simplified_message}\n"
             
             # Add to logs list
             self.activity_logs.append(log_entry)
@@ -19876,7 +20513,7 @@ once camera is fully initialized"""
                 except Exception as e:
                     print(f"WARNING: Could not update logs text widget: {e}")
             
-            print(f"📝 Activity Log: {message}")
+            print(f"📝 Activity Log: {simplified_message}")
             
         except Exception as e:
             print(f"ERROR: Error adding to activity log: {e}")

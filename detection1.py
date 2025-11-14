@@ -218,14 +218,18 @@ class UniformDetectionService:
             pass
         
         # ROI (Region of Interest) configuration for uniform detection
-        # Format: (left, top, right, bottom) - coordinates in original frame
-        self.roi = (300, 110, 460, 420)  # Default ROI matching rfid_detection_test.py
+        # ROI will be calculated dynamically to match guard camera (180x320 + 50px extension)
+        # Format: (left, top, right, bottom) - coordinates will be calculated per frame
+        self.roi_width = 180  # Match guard camera width
+        self.roi_height = 320  # Match guard camera height
+        self.roi_bottom_extension = 50  # Match guard camera extension
+        self.roi = None  # Will be calculated dynamically
         self.roi_enabled = True  # Enable/disable ROI filtering
 
         print(f"✅ Detection service initialized with model: {model_path}")
         print(f"✅ BSCPE tracker created by default: {self.bscpe_tracker is not None}")
         print(f"✅ BSCPE tracker phase: {self.bscpe_tracker.sequential_phase}")
-        print(f"✅ ROI configured: {self.roi}")
+        print(f"✅ ROI configured: dynamic calculation ({self.roi_width}x{self.roi_height}+{self.roi_bottom_extension}px)")
 
     def center_inside_roi(self, box, roi):
         """Return True if the center of the box is inside the ROI"""
@@ -648,15 +652,21 @@ class UniformDetectionService:
         except Exception:
             resized = frame
 
-        # Scale ROI coordinates to match resized frame
+        # Calculate ROI dynamically on resized frame to match guard camera
+        # This ensures the ROI box is always the same size as the guard camera display
         if self.roi_enabled:
-            roi_left, roi_top, roi_right, roi_bottom = self.roi
-            scaled_roi = (
-                int(roi_left * scale),
-                int(roi_top * scale),
-                int(roi_right * scale),
-                int(roi_bottom * scale)
-            )
+            frame_h, frame_w = resized.shape[:2]
+            # Calculate centered ROI zone (same as guard camera)
+            roi_left = (frame_w - self.roi_width) // 2
+            roi_top = (frame_h - self.roi_height) // 2
+            roi_right = roi_left + self.roi_width
+            roi_bottom = roi_top + self.roi_height + self.roi_bottom_extension
+            # Ensure ROI coordinates are within frame bounds
+            roi_left = max(0, min(roi_left, frame_w - 1))
+            roi_top = max(0, min(roi_top, frame_h - 1))
+            roi_right = max(roi_left + 1, min(roi_right, frame_w - 1))
+            roi_bottom = max(roi_top + 1, min(roi_bottom, frame_h - 1))
+            scaled_roi = (roi_left, roi_top, roi_right, roi_bottom)
         else:
             scaled_roi = None
 
@@ -704,10 +714,7 @@ class UniformDetectionService:
             # Draw ROI zone rectangle with yellow border (thicker line for visibility)
             cv2.rectangle(annotated_frame, (roi_left, roi_top), (roi_right, roi_bottom), (255, 255, 0), 3)
             
-            # Draw label above ROI zone (ensure it's visible)
-            label_y = max(25, roi_top - 5)  # Ensure label is at least 25 pixels from top
-            cv2.putText(annotated_frame, "RFID Zone", (roi_left, label_y),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2)
+            # Text removed as requested
             
             # Debug output (print occasionally)
             import random

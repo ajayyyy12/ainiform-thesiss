@@ -239,9 +239,11 @@ def run_detection_stream(model_path: str, frame_callback, stop_event=None, conf:
         return
 
     # ROI configuration - will be calculated as centered in frame
+    # Match guard camera size: 180x320 + 50px bottom extension
     ROI_ENABLED = True
-    ROI_WIDTH = 130  # Width of ROI zone (tighter)
-    ROI_HEIGHT = 250  # Height of ROI zone (tighter)
+    ROI_WIDTH = 180  # Match guard camera width
+    ROI_HEIGHT = 320  # Match guard camera height
+    ROI_BOTTOM_EXTENSION = 50  # Match guard camera bottom extension
 
     try:
         while True:
@@ -264,11 +266,11 @@ def run_detection_stream(model_path: str, frame_callback, stop_event=None, conf:
             if ROI_ENABLED:
                 frame_h, frame_w = annotated.shape[:2]
                 
-                # Calculate centered ROI zone
+                # Calculate centered ROI zone (same as guard camera)
                 roi_left = (frame_w - ROI_WIDTH) // 2
                 roi_top = (frame_h - ROI_HEIGHT) // 2
                 roi_right = roi_left + ROI_WIDTH
-                roi_bottom = roi_top + ROI_HEIGHT
+                roi_bottom = roi_top + ROI_HEIGHT + ROI_BOTTOM_EXTENSION
                 
                 # Ensure ROI coordinates are within frame bounds
                 roi_left = max(0, min(roi_left, frame_w - 1))
@@ -282,10 +284,7 @@ def run_detection_stream(model_path: str, frame_callback, stop_event=None, conf:
                 # Draw ROI zone rectangle with yellow border (thicker line for visibility)
                 cv2.rectangle(annotated, (roi_left, roi_top), (roi_right, roi_bottom), (255, 255, 0), 3)
                 
-                # Draw label above ROI zone (ensure it's visible)
-                label_y = max(25, roi_top - 5)  # Ensure label is at least 25 pixels from top
-                cv2.putText(annotated, "RFID Zone", (roi_left, label_y),
-                           cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2)
+                # Text removed as requested
             
             detected_list = []
             try:
@@ -318,7 +317,9 @@ def run_detection_stream(model_path: str, frame_callback, stop_event=None, conf:
 
             try:
                 if frame_callback is not None:
-                    frame_callback(annotated)
+                    # Apply horizontal mirror flip (like a physical mirror)
+                    mirrored_frame = cv2.flip(annotated, 1)
+                    frame_callback(mirrored_frame)
                 else:
                     # Debug: Print if frame_callback is None
                     import random
